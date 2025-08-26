@@ -1,9 +1,9 @@
 linkedin-api-venv
-credentials.json
-src/proxy_list.csv
-src/Free_Proxy_List.csv
-src/json_files
 __pycache__
+
+src/credentials.json
 src/__pycache__
 src/.env
 src/testing.ipynb
+
+src/app/services/json_files
