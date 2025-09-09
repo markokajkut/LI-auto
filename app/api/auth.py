@@ -1,14 +1,12 @@
 import re
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.future import select
 from redis.asyncio import Redis
 from jose import jwt, JWTError
 from datetime import datetime, timedelta, timezone
 from app import schemas, crud, database
 from app.api.admin import validate_registration_key
-from app.models import RegistrationKey
-from app.dependencies import get_redis, get_current_user, get_current_admin
+from app.dependencies import get_redis
 from app.settings import SECRET_KEY, ALGORITHM, PWD_CONTEXT, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_DAYS, PASSWORD_RESET_TOKEN_EXPIRE_MINUTES
 
 router = APIRouter(prefix="/auth", tags=["auth"])

@@ -11,18 +11,13 @@ logger = logging.getLogger(__name__)
 
 load_dotenv()
 
-ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
-
-if ENVIRONMENT == "development":
-    REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6380")
-
-elif ENVIRONMENT == "production":
-    REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379")
+REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379")
 
 DEFAULT_ADMIN_EMAIL = os.getenv("DEFAULT_ADMIN_EMAIL", "admin@admin.com")
 DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "ChangeMe123!")
 
 BASE_DIR = Path(__file__).resolve().parent
+
 JSON_FILES = Path(BASE_DIR / "json_files")
 JSON_FILES.mkdir(exist_ok=True)
 

@@ -1,8 +1,8 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from redis.asyncio import Redis
-from app.api import auth, profiles, admin
 from app import redis
+from app.api import auth, profiles, admin
 from app.init_admin import create_default_admin
 from app.settings import logger, REDIS_URL
 

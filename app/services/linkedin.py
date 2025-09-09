@@ -131,7 +131,11 @@ class LinkedInService():
             await self.browser.close()
         else:
             logger.info("Starting session without proxy...")
-            self.browser = await self.playwright.chromium.launch(headless=False, slow_mo=100)
+            #self.browser = await self.playwright.chromium.launch(headless=False, slow_mo=100) # FOR LOCAL DEVELOPMENT, UI VISIBLE
+            self.browser = await self.playwright.chromium.launch(
+                headless=True, 
+                args=["--no-sandbox", "--disable-setuid-sandbox"]
+            )
             self.browser_context = await self.browser.new_context(**browser_context_options)
             if cookies:
                 await self.browser_context.add_cookies(cookies)

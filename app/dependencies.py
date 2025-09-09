@@ -4,8 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from redis.asyncio import Redis
 from app import crud, database
 from app import redis
-from app.settings import logger, REDIS_URL, SECRET_KEY, ALGORITHM
-import os
+from app.settings import SECRET_KEY, ALGORITHM
 
 
 async def get_current_user(
@@ -35,13 +34,6 @@ async def get_current_admin(user=Depends(get_current_user)):
     if not user.is_admin:
         raise HTTPException(status_code=403, detail="Admin privileges required")
     return user
-
-# async def get_redis():
-#     redis = Redis.from_url(REDIS_URL)
-#     try:
-#         yield redis
-#     finally:
-#         await redis.close()
 
 # Dependency for FastAPI
 async def get_redis() -> Redis:

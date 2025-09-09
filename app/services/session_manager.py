@@ -13,7 +13,7 @@ class LinkedInSessionManager:
         # Initialize new service if not exists or dead
         try:
             service = LinkedInService(email, password)
-            await service.start()   # start Playwright, login
+            await service.start()   # start playwright
         except:
             raise LinkedInServiceNotAvailable("Failed to initialize LinkedIn service")
 

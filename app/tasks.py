@@ -1,4 +1,4 @@
-from celery import shared_task
+from app.celery_app import celery_app
 from typing import Optional
 from app.crud import (
     create_action, update_target_profile,
@@ -9,7 +9,8 @@ from app.database import SyncSessionLocal
 from app.settings import logger
 
 
-@shared_task(name="app.tasks.fetch_profile_task", bind=True, max_retries=3)
+
+@celery_app.task(name="app.tasks.fetch_profile_task", bind=True, max_retries=3)
 def fetch_profile_task(
     self,
     profile_data: dict,
@@ -57,7 +58,7 @@ def fetch_profile_task(
         self.retry(exc=e, countdown=60)
 
 
-@shared_task(name="app.tasks.send_connection_request_task", bind=True, max_retries=3)
+@celery_app.task(name="app.tasks.send_connection_request_task", bind=True, max_retries=3)
 def send_connection_request_task(
     self,
     user_id: int,
@@ -159,7 +160,7 @@ def send_connection_request_task(
         self.retry(exc=e, countdown=60)
 
 
-@shared_task(name="app.tasks.send_message_task", bind=True, max_retries=3)
+@celery_app.task(name="app.tasks.send_message_task", bind=True, max_retries=3)
 def send_message_task(
     self,
     user_id: int,

@@ -3,7 +3,7 @@ from app.settings import REDIS_URL
 
 celery_app = Celery(
     "linkedin_automation",
-    broker=f"{REDIS_URL}/0",
+    broker=f"{REDIS_URL}",
     include=["app.tasks"]
 )
 

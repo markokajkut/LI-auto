@@ -1,11 +1,11 @@
 app/__pycache__
 app/tests/__pycache__
 app/.pytest_cache
-app/testing.ipynb
 app/services/__pycache__
 app/services/json_files
 app/services/json_files/client_secret_gmail.json
 
 __pycache__
+testing.ipynb
 .env
 linkedin-api-venv

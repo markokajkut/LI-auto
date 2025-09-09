@@ -1,27 +1,11 @@
 services:
-  # app:
-  #   build:
-  #     context: .
-  #     dockerfile: Dockerfile
-  #   container_name: linkedin_app
-  #   ports:
-  #     - "8000:8000"
-  #   volumes:
-  #     - ./app:/app
-  #   environment:
-  #     - PYTHONPATH=/app
-  #   depends_on:
-  #     - postgres
-  #     - redis
-  #   restart: unless-stopped
-
   web:
     build:
       context: .
       dockerfile: Dockerfile.dev
     container_name: linkedin_app
-    volumes:
-      - .:/app
+    # volumes:
+    #   - .:/app
     restart: always
     env_file:
       - .env
@@ -93,65 +77,12 @@ services:
     ports:
       - "5555:5555"
     depends_on:
+      - celery
       - redis
     env_file:
       - .env
     networks:
       - backend
-
-
-  # app:
-  #   build:
-  #     context: .
-  #     dockerfile: Dockerfile
-  #   container_name: linkedin_app
-  #   ports:
-  #     - "8000:8000"
-  #   volumes:
-  #     - ./app:/app
-  #   environment:
-  #     - PYTHONPATH=/app
-  #     - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
-  #     - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://linkedin_user:linkedin_password@postgres:5432/linkedin_db}
-  #   depends_on:
-  #     - postgres
-  #     - redis
-  #   restart: unless-stopped
-
-  # celery:
-  #   build:
-  #     context: .
-  #     dockerfile: Dockerfile
-  #   container_name: linkedin_celery
-  #   command: celery -A app.celery_app worker --loglevel=info
-  #   volumes:
-  #     - ./app:/app
-  #   environment:
-  #     - PYTHONPATH=/app
-  #     - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
-  #     - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://linkedin_user:linkedin_password@postgres:5432/linkedin_db}
-  #   depends_on:
-  #     - redis
-  #     - postgres
-  #   restart: unless-stopped
-
-  # flower:
-  #   build:
-  #     context: .
-  #     dockerfile: Dockerfile
-  #   container_name: linkedin_flower
-  #   command: celery -A app.celery_app flower --port=5555
-  #   ports:
-  #     - "5555:5555"
-  #   volumes:
-  #     - ./app:/app
-  #   environment:
-  #     - PYTHONPATH=/app
-  #     - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
-  #   depends_on:
-  #     - celery
-  #     - redis
-  #   restart: unless-stopped
 
 volumes:
   postgres_data:

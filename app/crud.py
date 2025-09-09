@@ -1,17 +1,12 @@
 import uuid
-import os
-from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.future import select
-from sqlalchemy import update
 from typing import List, Optional, Dict
-from datetime import datetime, timezone, timedelta
-from cryptography.fernet import Fernet
-from jose import jwt
-from app import models, schemas
-from app.errors import ProfileNotFoundError, DecryptionError
-from app.settings import logger, FERNET, PWD_CONTEXT
+from datetime import datetime, timezone
+from app import models
+from app.errors import ProfileNotFoundError
+from app.settings import FERNET, PWD_CONTEXT
 
 
 # --------------------------

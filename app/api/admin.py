@@ -1,14 +1,10 @@
-import re
-from fastapi import APIRouter, Depends, HTTPException, Header, Request
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from redis.asyncio import Redis
-from jose import jwt, JWTError
-from datetime import datetime, timedelta, timezone
-from app import schemas, crud, database
+from datetime import datetime, timezone
+from app import crud, database
 from app.models import RegistrationKey
-from app.dependencies import get_redis, get_current_user, get_current_admin
-from app.settings import SECRET_KEY, ALGORITHM, PWD_CONTEXT
+from app.dependencies import get_current_admin
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
