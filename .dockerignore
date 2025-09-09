@@ -1,0 +1,13 @@
+app/__pycache__
+app/.pytest_cache
+app/tests/__pycache__
+app/testing.ipynb
+
+__pycache__
+.env.example
+.gitignore
+.python-version
+linkedin-api-venv
+docker-compose.dev.yml
+docker-compose.prod.yml
+nginx

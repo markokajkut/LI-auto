@@ -1,8 +1,7 @@
 import os
 from openai import OpenAI
-from dotenv import load_dotenv
+from app.settings import OPENAI_API_KEY
 
-load_dotenv()
 
 class LinkedInAgent:
     def __init__(self, deployment: str = "OpenAI"):
@@ -13,7 +12,7 @@ class LinkedInAgent:
                 api_key=self.api_key
             )
         elif deployment == "OpenAI":
-            self.api_key = os.getenv("OPENAI_API_KEY")
+            self.api_key = OPENAI_API_KEY
             self.client = OpenAI(api_key=self.api_key)
 
         self.conversation = [

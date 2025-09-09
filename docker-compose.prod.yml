@@ -1,0 +1,172 @@
+services:
+  # app:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   container_name: linkedin_app
+  #   ports:
+  #     - "8000:8000"
+  #   volumes:
+  #     - ./app:/app
+  #   environment:
+  #     - PYTHONPATH=/app
+  #   depends_on:
+  #     - postgres
+  #     - redis
+  #   restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    container_name: linkedin_app
+    restart: always
+    env_file:
+      - .env
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - backend
+    ports:
+      - "8000:8000"
+    
+  nginx:
+    image: nginx:stable-alpine
+    container_name: nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+    depends_on:
+      - web
+    networks:
+      - backend
+
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U ${POSTGRES_USER} -d ${POSTGRES_DB} -c 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+    networks:
+      - backend
+
+  redis:
+    image: redis:8.2-alpine
+    container_name: redis
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    ports:
+      - "6379:6379"
+    # volumes:
+    #   - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a ${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+    networks:
+      - backend
+
+  celery:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    container_name: celery_worker
+    command: celery -A app.celery_app worker --loglevel=INFO
+    depends_on:
+      - redis
+      - postgres
+    env_file:
+      - .env
+    networks:
+      - backend
+
+  flower:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    container_name: flower
+    command: celery -A app.celery_app flower --port=5555
+    ports:
+      - "5555:5555"
+    depends_on:
+      - redis
+    env_file:
+      - .env
+    networks:
+      - backend
+
+
+  # app:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   container_name: linkedin_app
+  #   ports:
+  #     - "8000:8000"
+  #   volumes:
+  #     - ./app:/app
+  #   environment:
+  #     - PYTHONPATH=/app
+  #     - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+  #     - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://linkedin_user:linkedin_password@postgres:5432/linkedin_db}
+  #   depends_on:
+  #     - postgres
+  #     - redis
+  #   restart: unless-stopped
+
+  # celery:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   container_name: linkedin_celery
+  #   command: celery -A app.celery_app worker --loglevel=info
+  #   volumes:
+  #     - ./app:/app
+  #   environment:
+  #     - PYTHONPATH=/app
+  #     - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+  #     - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://linkedin_user:linkedin_password@postgres:5432/linkedin_db}
+  #   depends_on:
+  #     - redis
+  #     - postgres
+  #   restart: unless-stopped
+
+  # flower:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   container_name: linkedin_flower
+  #   command: celery -A app.celery_app flower --port=5555
+  #   ports:
+  #     - "5555:5555"
+  #   volumes:
+  #     - ./app:/app
+  #   environment:
+  #     - PYTHONPATH=/app
+  #     - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+  #   depends_on:
+  #     - celery
+  #     - redis
+  #   restart: unless-stopped
+
+volumes:
+  postgres_data:
+
+networks:
+  backend:
+    driver: bridge

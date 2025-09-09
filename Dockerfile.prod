@@ -1,0 +1,41 @@
+# Stage 1: Build stage
+FROM python:3.11.13-slim AS builder
+
+WORKDIR /app
+
+# System dependencies for building packages
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    libpq-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install dependencies in a temporary virtual environment
+COPY requirements.txt .
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+RUN pip install --upgrade pip
+RUN pip install --no-cache-dir -r requirements.txt
+RUN playwright install
+
+# Stage 2: Production stage
+FROM python:3.11.13-slim
+
+WORKDIR /app
+
+# Copy virtual environment from builder
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Copy app code
+COPY . .
+
+# Create non-root user
+RUN useradd -m appuser
+USER appuser
+
+# Expose port
+EXPOSE 8000
+
+# Gunicorn command with Uvicorn workers
+CMD ["gunicorn", "app.main:app", "-k", "uvicorn.workers.UvicornWorker", "--workers", "4", "--bind", "0.0.0.0:8000", "--log-level", "info", "--access-logfile", "-"]

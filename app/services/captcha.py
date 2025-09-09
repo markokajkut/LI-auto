@@ -1,15 +1,11 @@
 import requests
-import os
 import asyncio
-from dotenv import load_dotenv
 from playwright.async_api import async_playwright
-
-load_dotenv()
-API_KEY = os.getenv("2CAPTCHA_API_KEY")
+from app.settings import TWO_CAPTCHA_API_KEY
 
 class CaptchaSolver:
     def __init__(self):
-        self.api_key = API_KEY
+        self.api_key = TWO_CAPTCHA_API_KEY
         self.method_map = {
             "funcaptcha": "funcaptcha",
             "recaptcha": "userrecaptcha",
