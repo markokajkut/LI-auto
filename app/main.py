@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from redis.asyncio import Redis
 from app import redis
-from app.api import auth, profiles, admin
+from app.api import auth, profiles, admin, campaigns
 from app.init_admin import create_default_admin
 from app.settings import logger, REDIS_URL
 
@@ -20,9 +20,9 @@ async def lifespan(app: FastAPI):
         await create_default_admin(db)
     
     #global redis_client
-    redis.redis_client = Redis.from_url(REDIS_URL)
+    redis.redis_client_async = Redis.from_url(REDIS_URL)
     try:
-        await redis.redis_client.ping()
+        await redis.redis_client_async.ping()
         logger.info("Connected to Redis successfully.")
     except Exception as e:
         logger.error(f"Redis connection failed: {e}")
@@ -31,8 +31,8 @@ async def lifespan(app: FastAPI):
     yield  # Hand control back to FastAPI (app runs here)
 
     # Shutdown
-    if redis.redis_client:
-        await redis.redis_client.close()
+    if redis.redis_client_async:
+        await redis.redis_client_async.close()
         logger.info("Redis connection closed.")
 
 
@@ -42,6 +42,7 @@ app = FastAPI(title="LinkedIn Automation API", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(profiles.router)
 app.include_router(admin.router)
+app.include_router(campaigns.router)
 
 
 @app.get("/")

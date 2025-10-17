@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from app import models, crud, settings
+from app import models, crud_async, settings
 from app.settings import logger
 
 async def create_default_admin(db: AsyncSession):
@@ -13,7 +13,7 @@ async def create_default_admin(db: AsyncSession):
 
     # Otherwise, create default admin
     logger.info("No admin found. Creating default admin user...")
-    await crud.create_user(
+    await crud_async.create_user(
         db,
         email=settings.DEFAULT_ADMIN_EMAIL,
         password=settings.DEFAULT_ADMIN_PASSWORD

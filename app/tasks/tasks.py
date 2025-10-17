@@ -1,16 +1,33 @@
+import time
+from datetime import datetime, timezone, timedelta
+from fastapi import HTTPException
+from app import models
+from app.utils import render_message
 from app.celery_app import celery_app
 from typing import Optional
-from app.crud import (
-    create_action, update_target_profile,
+from app.crud_sync import (
+    get_user_by_id,
+    get_outreach_profile_by_id,
+    create_action, 
+    update_target_profile,
     create_chat_history,
-    get_target_profile_by_url_sync
+    get_target_profile_by_url,
+    get_target_profile_by_id,
+    get_user_id_by_outreach_profile,
+    update_campaign_history_status,
+    update_campaign_step_history_status,
+    create_action,
+    create_chat_history,
+    pause_all_campaigns_for_target
 )
 from app.database import SyncSessionLocal
-from app.settings import logger
+from app.settings import logger, CELERY_WORKER_CHECK_INTERVAL, FERNET
+from app.services.session_manager_sync import LinkedInSessionManager
+from app.services.linkedin_sync import LinkedInService
+from app.errors import LinkedInServiceNotAvailable, LinkedInLoginFailed, DecryptionError
 
 
-
-@celery_app.task(name="app.tasks.fetch_profile_task", bind=True, max_retries=3)
+@celery_app.task(name="app.tasks.tasks.fetch_profile_task", bind=True, max_retries=3)
 def fetch_profile_task(
     self,
     profile_data: dict,
@@ -58,8 +75,8 @@ def fetch_profile_task(
         self.retry(exc=e, countdown=60)
 
 
-@celery_app.task(name="app.tasks.send_connection_request_task", bind=True, max_retries=3)
-def send_connection_request_task(
+@celery_app.task(name="app.tasks.tasks.send_connection_request_task", bind=True, max_retries=3)
+def send_connection_request_task_old(
     self,
     user_id: int,
     connection_request_sent: bool,
@@ -102,7 +119,7 @@ def send_connection_request_task(
                         )
             else:
                 with SyncSessionLocal() as db:
-                    db_profile = get_target_profile_by_url_sync(
+                    db_profile = get_target_profile_by_url(
                         db,
                         target_profile_url
                     )
@@ -160,7 +177,7 @@ def send_connection_request_task(
         self.retry(exc=e, countdown=60)
 
 
-@celery_app.task(name="app.tasks.send_message_task", bind=True, max_retries=3)
+@celery_app.task(name="app.tasks.tasks.send_message_task", bind=True, max_retries=3)
 def send_message_task(
     self,
     user_id: int,
@@ -184,7 +201,7 @@ def send_message_task(
                     create_if_not_exists=True
                 )
             else:
-                db_profile = get_target_profile_by_url_sync(db, str(target_profile_url))
+                db_profile = get_target_profile_by_url(db, str(target_profile_url))
                 if not db_profile:
                     raise ValueError(f"No target profile found for URL {target_profile_url}")
                 

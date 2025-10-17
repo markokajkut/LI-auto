@@ -4,7 +4,7 @@ import re
 from playwright.async_api import async_playwright
 from datetime import datetime, timedelta
 
-class Proxy():
+class Proxy:
     def __init__(self):
         pass
 

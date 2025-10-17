@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from redis.asyncio import Redis
 from jose import jwt, JWTError
 from datetime import datetime, timedelta, timezone
-from app import schemas, crud, database
+from app import schemas, crud_async, database
 from app.api.admin import validate_registration_key
 from app.dependencies import get_redis
 from app.settings import SECRET_KEY, ALGORITHM, PWD_CONTEXT, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_DAYS, PASSWORD_RESET_TOKEN_EXPIRE_MINUTES
@@ -63,7 +63,7 @@ async def register_user(
     Validates email and enforces strong password.
     """
     # Check if user already exists
-    user = await crud.get_user_by_email(db, request.email)
+    user = await crud_async.get_user_by_email(db, request.email)
     if user:
         raise HTTPException(status_code=403, detail="Email already registered")
     
@@ -82,7 +82,7 @@ async def register_user(
     reg_key = await validate_registration_key(db, request.registration_key)
 
     # Create user
-    user = await crud.create_user(db, request.email, request.password)
+    user = await crud_async.create_user(db, request.email, request.password)
 
     # Write register key to DB as used and issued to the user
     reg_key.used = True
@@ -140,14 +140,19 @@ async def login_user(
     ip = client_request.client.host if client_request else "unknown"
     rate_key = f"login:{request.email}:{ip}:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
     attempts = await redis.get(rate_key)
-    if int(attempts) if attempts else 0 >= 10:
+    attempts_count = int(attempts) if attempts else 0
+    
+    if attempts_count >= 10:
         raise HTTPException(status_code=429, detail="Too many login attempts, try later")
     
-    user = await crud.get_user_by_email(db, request.email)
+    user = await crud_async.get_user_by_email(db, request.email)
     if not user or not verify_password(request.password, user.password):
         await redis.incr(rate_key)
         await redis.expire(rate_key, 86400)
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    
+    # Reset rate limit counter on successful login
+    await redis.delete(rate_key)
     
     access_token = create_access_token(user.id)
     refresh_token = create_refresh_token(user.id)
@@ -174,7 +179,7 @@ async def refresh_token(
         if not is_valid:
             raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
         
-        user = await crud.get_user_by_id(db, user_id)
+        user = await crud_async.get_user_by_id(db, user_id)
         if not user:
             raise HTTPException(status_code=401, detail="User not found")
         
@@ -215,7 +220,7 @@ async def request_password_reset(
     - In production: sends token via email.
     - In dev/testing: if header `X-Debug: true` is set, also returns the token in response.
     """
-    user = await crud.get_user_by_email(db, request.email)
+    user = await crud_async.get_user_by_email(db, request.email)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -266,13 +271,13 @@ async def confirm_password_reset(
             raise HTTPException(status_code=401, detail="Invalid token type")
 
         user_id = int(payload.get("sub"))
-        user = await crud.get_user_by_id(db, user_id)
+        user = await crud_async.get_user_by_id(db, user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
 
         validate_password(request.new_password)
 
-        await crud.update_user_password(db, user, password=request.new_password)
+        await crud_async.update_user_password(db, user, password=request.new_password)
 
         # Invalidate all existing refresh tokens for this user
         keys = await redis.keys(f"refresh:{user.id}:*")

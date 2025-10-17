@@ -1,134 +1,761 @@
-# LinkedIn Automation API
+# 🚀 LinkedIn Automation API
 
-This project provides a FastAPI-based backend for automating LinkedIn outreach, profile management, and messaging. It integrates with LinkedIn via browser automation and supports AI-powered message generation using OpenAI or local LLMs.
+A powerful FastAPI-based backend for automating LinkedIn outreach campaigns, profile management, and messaging workflows. Built with browser automation (Playwright), async task processing (Celery), and AI-powered message generation.
 
-## Features
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.119.0-009688.svg)](https://fastapi.tiangolo.com)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791.svg)](https://www.postgresql.org/)
+[![Redis](https://img.shields.io/badge/Redis-8.2-DC382D.svg)](https://redis.io/)
 
-- **User Management:** Register and authenticate users via API keys.
-- **Profile Management:** Upload, fetch, and update LinkedIn profiles.
-- **Outreach Automation:** Send connection requests and messages.
-- **Action Logging:** Track all actions (fetch, connect, message) per user/profile.
-- **AI Chatbot:** Generate LinkedIn replies using OpenAI or local LLMs.
-- **Caching:** Redis-based caching for user sessions.
-- **Database:** SQLAlchemy models for users, profiles, actions, etc.
-- **Docker Support:** Ready-to-use Dockerfiles and Compose for development and production.
+---
 
-## Project Structure
+## 📋 Table of Contents
+
+- [Features](#-features)
+- [Architecture](#-architecture)
+- [Quick Start](#-quick-start)
+- [API Documentation](#-api-documentation)
+- [Campaign System](#-campaign-system)
+- [Development](#-development)
+- [Testing](#-testing)
+- [Deployment](#-deployment)
+- [Roadmap](#-roadmap)
+
+---
+
+## ✨ Features
+
+### Core Functionality
+- **🔐 User Management** - JWT-based authentication with admin/user roles
+- **👤 Profile Management** - Multiple LinkedIn account management per user
+- **🎯 Campaign Automation** - Multi-step outreach campaigns with templates
+- **📊 Action Tracking** - Complete audit trail of all LinkedIn interactions
+- **💬 Messaging** - Automated connection requests and direct messages
+- **🤖 AI Integration** - OpenAI-powered message generation (coming soon)
+- **🔄 Session Management** - Persistent LinkedIn sessions with cookie/token storage
+- **⚡ Async Processing** - Celery-based background task queue
+- **📈 Redis Caching** - Fast session and rate limit management
+
+### Campaign Features
+- **Multi-step workflows** - Chain connection requests, follow-ups, messages
+- **Variable templating** - Personalize messages with Jinja2 templates
+- **Smart delays** - Human-like timing between actions
+- **Connection monitoring** - Track pending/accepted connection requests
+- **Error handling** - Automatic retry and failure tracking
+- **Progress tracking** - Real-time campaign status updates
+
+---
+
+## 🏗 Architecture
 
 ```
-.
+┌─────────────┐
+│   FastAPI   │ ◄──── HTTP Requests
+│   Gateway   │
+└──────┬──────┘
+       │
+       ├─────► PostgreSQL (User/Profile/Campaign Data)
+       │
+       ├─────► Redis (Sessions/Cache/Rate Limiting)
+       │
+       ├─────► Celery Workers
+       │         │
+       │         ├─► LinkedIn Service (Playwright)
+       │         ├─► Campaign Orchestration
+       │         └─► Connection Monitoring
+       │
+       └─────► Background Tasks
+                 └─► Email Notifications (Gmail API)
+```
+
+### Project Structure
+
+```
+linkedin-api/
 ├── app/
-│   ├── api/                       # FastAPI route handlers
-│   ├── services/                  # Services directory
-│   │       │──linkedin.py           # Linkedin playwright automation logic
-│   │       │──session_manager.py    # Linkedin user scope session manager
-│   │       │──chatbot.py            # AI chatbot integration - to be finished
-│   │       │──proxy.py              # Proxy rotation logic - for bypassing security checks during login
-│   │       │──captcha.py            # Captcha solver logic - uses 2Captcha API key - to be finished
-│   │       │──json_files            # Json files - Gmail API credentials should be stored here
-│   ├── models.py                   # SQLAlchemy ORM models
-│   ├── schemas.py                  # Pydantic schemas
-│   ├── crud.py                     # Database CRUD operations
-│   ├── database.py                 # DB setup
-│   ├── dependencies.py             # FastAPI dependencies
-│   ├── settings.py                 # Config & environment
-│   ├── main.py                     # FastAPI app entrypoint
-│   ├── mail.py                     # Mail integration (Gmail API)
-│   ├── init_admin.py               # Default admin user creation on app startup
-│   ├── redis.py                    # Redis client
-│   ├── errors.py                   # Custom error exceptions
-│   ├── enums.py                    # Enumerations
-│   ├── celery_app.py               # Celery worker registration and configuration
-│   ├── tasks.py                    # Celery worker tasks
-│   └── tests                       # Pytest tests
-├── requirements.txt                # Python package dependencies 
-├── Dockerfile.dev                  # Development Dockerfile
-├── Dockerfile.prod                 # Production Dockerfile
-├── docker-compose.dev.yml          # Development Docker compose file
-├── docker-compose.prod.yml         # Production Docker compose file 
-├── nginx                           # Nginx configuration
-└── ...
+│   ├── api/                          # FastAPI route handlers
+│   │   ├── auth.py                   # Authentication endpoints
+│   │   ├── admin.py                  # Admin-only endpoints
+│   │   ├── profiles.py               # Profile management
+│   │   └── campaigns.py              # Campaign endpoints
+│   ├── services/                     # Business logic services
+│   │   ├── linkedin_sync.py          # Playwright automation (sync)
+│   │   ├── linkedin_async.py         # Playwright automation (async)
+│   │   ├── session_manager_sync.py   # Session management (sync)
+│   │   ├── session_manager_async.py  # Session management (async)
+│   │   ├── chatbot.py                # AI chatbot integration
+│   │   ├── proxy.py                  # Proxy rotation
+│   │   └── captcha.py                # CAPTCHA solver (2Captcha)
+│   ├── tasks/                        # Celery task definitions
+│   │   └── campaign_tasks.py         # Campaign execution tasks
+│   ├── models.py                     # SQLAlchemy ORM models
+│   ├── schemas.py                    # Pydantic request/response schemas
+│   ├── crud_sync.py                  # Sync CRUD operations
+│   ├── crud_async.py                 # Async CRUD operations
+│   ├── database.py                   # Database setup & connection pool
+│   ├── dependencies.py               # FastAPI dependency injection
+│   ├── settings.py                   # Configuration & environment
+│   ├── main.py                       # Application entrypoint
+│   ├── celery_app.py                 # Celery configuration
+│   ├── redis.py                      # Redis client setup
+│   ├── mail.py                       # Gmail API integration
+│   ├── errors.py                     # Custom exceptions
+│   ├── enums.py                      # Enumerations
+│   └── utils.py                      # Helper utilities
+├── nginx/                            # Nginx reverse proxy config
+├── requirements.txt                  # Python dependencies
+├── Dockerfile.dev                    # Development Dockerfile
+├── Dockerfile.prod                   # Production Dockerfile
+├── docker-compose.dev.yml            # Development compose
+├── docker-compose.prod.yml           # Production compose
+└── testing.ipynb                     # API testing notebook
 ```
 
-## Getting Started
+---
+
+## 🚀 Quick Start
 
 ### Prerequisites
 
-- Python 3.11+
-- Docker Engine
-- Redis (for caching)
-- PostgreSQL (persistent storage)
-- Playwright (for browser automation)
+- **Docker** 20.10+
+- **Docker Compose** 2.0+
+- **Python** 3.11+ (for local development)
+- **PostgreSQL** 16
+- **Redis** 8.2
 
-### Installation
+### Docker Setup (Recommended)
 
-1. **Clone the repository:**
-   ```sh
-   git clone https://github.com/FLUENCE-GROUP-LTD/linkedin-api.git
+1. **Clone the repository**
+   ```bash
+   git clone https://github.com/your-org/linkedin-api.git
    cd linkedin-api
    ```
 
-2. **Install dependencies:**
-   ```sh
-   pip install -r requirements.txt
-   playwright install # Chromium prefered
+2. **Configure environment**
+   ```bash
+   cp .env.example .env
+   # Edit .env with your configuration
    ```
 
-3. **Configure environment:**
-   - Copy `.env.example` to `.env` and fill in required variables (DB, Redis, OpenAI API key, etc).
+   Required environment variables:
+   ```env
+   # Database
+   DATABASE_URL_ASYNC=postgresql+asyncpg://user:pass@postgres:5432/linkedin_db
+   DATABASE_URL_SYNC=postgresql+psycopg2://user:pass@postgres:5432/linkedin_db
+   
+   # Redis
+   REDIS_URL=redis://redis:6379
+   
+   # JWT
+   JWT_SECRET=your-secret-key-here
+   
+   # Encryption
+   FERNET_KEY=your-fernet-key-here
+   
+   # Admin
+   DEFAULT_ADMIN_EMAIL=admin@admin.com
+   DEFAULT_ADMIN_PASSWORD=ChangeMe123!
+   
+   # Optional: OpenAI
+   OPENAI_API_KEY=sk-...
+   
+   # Optional: 2Captcha
+   2CAPTCHA_API_KEY=your-2captcha-key
+   ```
 
-4. **Run with Docker (recommended):**
-   ```sh
+3. **Start services**
+   ```bash
    docker-compose -f docker-compose.dev.yml up --build
    ```
 
-5. **Or run locally:**
-   ```sh
-   uvicorn app.main:app --reload
+   Services will be available at:
+   - **API**: http://localhost:8088
+   - **API Docs**: http://localhost:8088/docs
+   - **Flower (Celery Monitor)**: http://localhost:5555
+   - **PostgreSQL**: localhost:5435
+   - **Redis**: localhost:6380
+
+### Local Development Setup
+
+1. **Create virtual environment**
+   ```bash
+   python -m venv linkedin-api-venv
+   source linkedin-api-venv/bin/activate  # Linux/Mac
+   # or
+   linkedin-api-venv\Scripts\activate  # Windows
    ```
 
-## API Endpoints
+2. **Install dependencies**
+   ```bash
+   pip install -r requirements.txt
+   playwright install chromium
+   ```
 
-### Auth
+3. **Start services manually**
+   ```bash
+   # Terminal 1: Start PostgreSQL & Redis (via Docker)
+   docker-compose -f docker-compose.dev.yml up postgres redis
+   
+   # Terminal 2: Start FastAPI
+   uvicorn app.main:app --reload --host 0.0.0.0 --port 8088
+   
+   # Terminal 3: Start Celery worker
+   celery -A app.celery_app worker --loglevel=info
+   
+   # Terminal 4 (optional): Start Flower
+   celery -A app.celery_app flower
+   ```
 
-- `POST /auth/register` — Register a new user.
-- `POST /auth/login` — Log in as user, obtain JWT session token and refresh token
-- `POST /auth/refresh` — Refresh session and refresh tokens.
-- `POST /auth/logout` — Log out.
-- `POST /auth/password-reset/request` — Request a user password reset token.
-- `POST /auth/password-reset/confirm` — Confirm a user password reset with new password and reset token.
+---
 
-### Admin
-- `POST /admin/registration-keys` — Generate a registration key for user (only as admin).
-- `DELETE /users/{user_id}` — Delete users (only as admin).
+## 📚 API Documentation
 
-### Profiles
+Interactive API documentation is available at `/docs` when the server is running.
 
-- `POST /profiles/outreach/register` — Register a new LinkedIn profile.
-- `GET /profiles/outreach/list` — Get all outreach profiles for current user.
-- `GET /profiles/outreach/find-by-email` — Find outreach profile by it's email, for current user.
-- `POST /profiles/outreach/find-by-url` — Find outreach profile by it's URL, for current user.
-- `PUT /profiles/outreach/update/url/{id}` — Update outreach profile's URL.
-- `PUT /profiles/outreach/update/email/{id}` — Update outreach profile's email.
-- `PUT /profiles/outreach/update/password/{id}` — Update outreach profile's password.
-- `POST /profiles/target/fetch-info` — Fetch target profile information on behalf of one of user's outreach profiles.
-- `POST /profiles/target/connect` — Send connection request to target profile from outreach profile.
-- `GET /profiles/target/list` — List all target profiles associated with current user.
-- `GET /profiles/target/find-by-url` — Find target profile by it's URL.
+### Authentication Flow
 
-### Actions
+```python
+import requests
 
-- All profile actions are logged and retrievable via the database.
+BASE_URL = "http://localhost:8088"
 
-### Example of action flow:
+# 1. Admin creates registration key
+admin_response = requests.post(
+    f"{BASE_URL}/auth/login",
+    json={"email": "admin@admin.com", "password": "ChangeMe123!"}
+)
+admin_token = admin_response.json()["access_token"]
 
-#### 1. Register as an admin (it can be default one), and generate registration key, which will be given to the client.
-#### 2. Using register key, register a new user (non-admin, client)
-#### 3. Log in as new user, and obtain session and refresh tokens.
-#### 4. Register a LinkedIn outreach profile.
-#### 5. Make actions from outreach profile - fetch target profile's info, send connection requests, send messages
+reg_key_response = requests.post(
+    f"{BASE_URL}/admin/registration-keys",
+    headers={"Authorization": f"Bearer {admin_token}"}
+)
+registration_key = reg_key_response.json()["registration_key"]
 
+# 2. User registers with key
+requests.post(
+    f"{BASE_URL}/auth/register",
+    json={
+        "email": "user@example.com",
+        "password": "SecurePass123!",
+        "registration_key": registration_key
+    }
+)
 
-### To Dos
-1. Finish AI chatbot integration
-2. Finish Captcha solver integration
+# 3. User logs in
+login_response = requests.post(
+    f"{BASE_URL}/auth/login",
+    json={"email": "user@example.com", "password": "SecurePass123!"}
+)
+tokens = login_response.json()
+access_token = tokens["access_token"]
+```
+
+### Core Endpoints
+
+#### Authentication
+- `POST /auth/register` - Register new user (requires registration key)
+- `POST /auth/login` - Login and get JWT tokens
+- `POST /auth/refresh` - Refresh access token
+- `POST /auth/logout` - Logout user
+- `POST /auth/password-reset/request` - Request password reset
+- `POST /auth/password-reset/confirm` - Confirm password reset
+
+#### Admin
+- `POST /admin/registration-keys` - Generate registration key
+- `GET /admin/users` - List all users
+- `DELETE /admin/users/{user_id}` - Delete user
+- `GET /admin/stats` - Get system statistics
+
+#### Profiles
+- `POST /profiles/outreach/register` - Add LinkedIn account
+- `GET /profiles/outreach/list` - List your LinkedIn accounts
+- `GET /profiles/outreach/find-by-email` - Find by email
+- `POST /profiles/outreach/find-by-url` - Find by profile URL
+- `PUT /profiles/outreach/update/url/{id}` - Update profile URL
+- `PUT /profiles/outreach/update/email/{id}` - Update email
+- `PUT /profiles/outreach/update/password/{id}` - Update password
+- `POST /profiles/target/fetch-info` - Fetch target profile info
+- `POST /profiles/target/connect` - Send connection request
+- `POST /profiles/target/message` - Send direct message
+- `GET /profiles/target/list` - List target profiles
+- `GET /profiles/target/find-by-url` - Find target by URL
+
+#### Campaigns
+- `POST /campaigns/templates/create` - Create campaign template
+- `GET /campaigns/templates/list` - List campaign templates
+- `GET /campaigns/templates/{id}` - Get template details
+- `DELETE /campaigns/templates/{id}` - Delete template
+- `POST /campaigns/run` - Execute campaign
+- `GET /campaigns/history` - View campaign history
+- `GET /campaigns/history/{id}` - Get campaign details
+
+---
+
+## 🎯 Campaign System
+
+### Campaign Workflow
+
+```mermaid
+graph LR
+    A[Create Template] --> B[Define Steps]
+    B --> C[Add Targets]
+    C --> D[Run Campaign]
+    D --> E[Monitor Progress]
+    E --> F[Review Results]
+```
+
+### Creating a Campaign Template
+
+Campaign templates define multi-step outreach workflows with personalized messages.
+
+**Example: Simple Connection Request Campaign**
+
+```python
+import requests
+
+BASE_URL = "http://localhost:8088"
+headers = {"Authorization": "Bearer YOUR_ACCESS_TOKEN"}
+
+# Create campaign template
+template_payload = {
+    "name": "Tech Recruiter Outreach",
+    "description": "Connect with tech recruiters",
+    "steps": [
+        {
+            "step_number": 1,
+            "action": "send_connection",
+            "additional_note_template": "Hi {{name}}, I noticed we're both in the {{industry}} space. Would love to connect!",
+            "delay_timestamp": "0:00:00"  # Send immediately
+        }
+    ]
+}
+
+response = requests.post(
+    f"{BASE_URL}/campaigns/templates/create",
+    json=template_payload,
+    headers=headers
+)
+template_id = response.json()["id"]
+```
+
+**Example: Multi-Step Follow-up Campaign**
+
+```python
+template_payload = {
+    "name": "Sales Outreach with Follow-up",
+    "description": "Initial connection + follow-up message",
+    "steps": [
+        {
+            "step_number": 1,
+            "action": "send_connection",
+            "additional_note_template": "Hi {{first_name}}, I'd love to discuss how we can help {{company}}.",
+            "delay_timestamp": "0:00:00"
+        },
+        {
+            "step_number": 2,
+            "action": "send_message",
+            "message_template": "Thanks for connecting, {{first_name}}! I saw your post about {{topic}} - really insightful!",
+            "delay_timestamp": "2d"  # Wait 2 days after step 1
+        },
+        {
+            "step_number": 3,
+            "action": "send_message",
+            "message_template": "Hi {{first_name}}, following up on my previous message. Would you be open to a quick call?",
+            "delay_timestamp": "3d"  # Wait 3 days after step 2
+        }
+    ]
+}
+```
+
+### Running a Campaign
+
+```python
+# Full workflow example
+BASE_URL = "http://localhost:8088"
+
+# 1. Admin login and create registration key
+admin_login = requests.post(
+    f"{BASE_URL}/auth/login",
+    json={
+        "email": "admin@example.com",
+        "password": "AdminPass123!"
+    }
+)
+admin_token = admin_login.json()["access_token"]
+
+reg_key_response = requests.post(
+    f"{BASE_URL}/admin/registration-keys",
+    headers={"Authorization": f"Bearer {admin_token}"}
+)
+registration_key = reg_key_response.json()["registration_key"]
+
+# 2. Register new user
+requests.post(
+    f"{BASE_URL}/auth/register",
+    json={
+        "email": "john.doe@company.com",
+        "password": "SecurePassword123!",
+        "registration_key": registration_key
+    }
+)
+
+# 3. User login
+user_login = requests.post(
+    f"{BASE_URL}/auth/login",
+    json={
+        "email": "john.doe@company.com",
+        "password": "SecurePassword123!"
+    }
+)
+access_token = user_login.json()["access_token"]
+headers = {
+    "Authorization": f"Bearer {access_token}",
+    "Content-Type": "application/json"
+}
+
+# 4. Register LinkedIn outreach profile
+outreach_response = requests.post(
+    f"{BASE_URL}/profiles/outreach/register",
+    json={
+        "linkedin_email": "john.doe.linkedin@gmail.com",
+        "linkedin_password": "LinkedInPass123!",
+        "linkedin_url": "https://www.linkedin.com/in/johndoe/"
+    },
+    headers=headers
+)
+outreach_profile_id = outreach_response.json()["id"]
+
+# 5. Create campaign template
+template_response = requests.post(
+    f"{BASE_URL}/campaigns/templates/create",
+    json={
+        "name": "Developer Outreach Q1 2025",
+        "description": "Reach out to senior developers",
+        "steps": [
+            {
+                "step_number": 1,
+                "action": "send_connection",
+                "additional_note_template": "Hi {{name}}, impressed by your work at {{company}}!",
+                "delay_timestamp": "0:00:00"
+            }
+        ]
+    },
+    headers=headers
+)
+campaign_template_id = template_response.json()["id"]
+
+# 6. Run campaign with targets
+campaign_run = requests.post(
+    f"{BASE_URL}/campaigns/run",
+    json={
+        "campaign_template_id": campaign_template_id,
+        "outreach_profile_id": outreach_profile_id,
+        "target_profiles": [
+            {
+                "url": "https://www.linkedin.com/in/jane-smith/",
+                "variables": {
+                    "name": "Jane",
+                    "company": "TechCorp"
+                }
+            },
+            {
+                "url": "https://www.linkedin.com/in/bob-johnson/",
+                "variables": {
+                    "name": "Bob",
+                    "company": "StartupXYZ"
+                }
+            }
+        ]
+    },
+    headers=headers
+)
+
+print(campaign_run.json())
+# Output: {"status": "success", "message": "Campaign started"}
+```
+
+### Delay Timestamp Formats
+
+The `delay_timestamp` field supports multiple formats:
+
+```python
+# Format 1: HH:MM:SS
+"delay_timestamp": "01:30:00"  # 1 hour 30 minutes
+
+# Format 2: HH:MM
+"delay_timestamp": "00:45"  # 45 minutes
+
+# Format 3: Duration string
+"delay_timestamp": "2d5h30m"  # 2 days, 5 hours, 30 minutes
+"delay_timestamp": "1h"        # 1 hour
+"delay_timestamp": "30m"       # 30 minutes
+"delay_timestamp": "2d"        # 2 days
+
+# Format 4: Dictionary
+"delay_timestamp": {"hours": 2, "minutes": 30, "seconds": 0}
+```
+
+### Message Templates
+
+Use Jinja2 syntax for variable substitution:
+
+```python
+# Template
+"Hi {{first_name}}, I noticed you work at {{company}} as a {{title}}."
+
+# Variables
+{
+    "first_name": "Sarah",
+    "company": "Google",
+    "title": "Senior Engineer"
+}
+
+# Result
+"Hi Sarah, I noticed you work at Google as a Senior Engineer."
+```
+
+---
+
+## 🛠 Development
+
+### Database Migrations
+
+```bash
+# Create new migration
+alembic revision --autogenerate -m "Add new table"
+
+# Apply migrations
+alembic upgrade head
+
+# Rollback
+alembic downgrade -1
+```
+
+### Running Tests
+
+```bash
+# Run all tests
+pytest
+
+# Run specific test file
+pytest app/tests/test_campaigns.py
+
+# Run with coverage
+pytest --cov=app --cov-report=html
+```
+
+### Code Quality
+
+```bash
+# Format code
+black app/
+
+# Lint code
+flake8 app/
+
+# Type checking
+mypy app/
+```
+
+### Debugging
+
+Enable debug mode in `.env`:
+```env
+LOG_LEVEL=DEBUG
+SQLALCHEMY_ECHO=true
+```
+
+View logs:
+```bash
+# API logs
+docker-compose logs -f app
+
+# Celery logs
+docker-compose logs -f celery
+
+# All logs
+docker-compose logs -f
+```
+
+---
+
+## 🧪 Testing
+
+### Interactive API Testing
+
+Use the included Jupyter notebook `testing.ipynb`:
+
+```bash
+jupyter notebook testing.ipynb
+```
+
+### Manual API Testing
+
+```bash
+# Health check
+curl http://localhost:8088/health
+
+# Login
+curl -X POST http://localhost:8088/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@admin.com","password":"ChangeMe123!"}'
+```
+
+---
+
+## 🚢 Deployment
+
+### Production Deployment
+
+1. **Update environment variables**
+   ```bash
+   # Set secure passwords
+   vim .env.prod
+   ```
+
+2. **Build and start**
+   ```bash
+   docker-compose -f docker-compose.prod.yml up -d --build
+   ```
+
+3. **Setup reverse proxy** (Nginx included)
+   ```nginx
+   server {
+       listen 80;
+       server_name api.yourdomain.com;
+       
+       location / {
+           proxy_pass http://localhost:8088;
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+       }
+   }
+   ```
+
+4. **Enable SSL** (with Let's Encrypt)
+   ```bash
+   certbot --nginx -d api.yourdomain.com
+   ```
+
+### Environment Configuration
+
+**Development** (`.env.dev`):
+- Debug logging
+- Local database
+- Exposed ports
+- Browser visible (headless=False)
+
+**Production** (`.env.prod`):
+- Error-only logging
+- External database
+- Proxied ports
+- Headless browser
+- Rate limiting enabled
+
+---
+
+## 📈 Monitoring
+
+### Celery Task Monitoring
+
+Access Flower dashboard at http://localhost:5555
+
+### Database Monitoring
+
+```bash
+# Connect to PostgreSQL
+docker exec -it postgres psql -U postgres -d linkedin_db
+
+# View active campaigns
+SELECT * FROM campaign_history WHERE status = 'active';
+
+# View recent actions
+SELECT * FROM actions ORDER BY created_at DESC LIMIT 10;
+```
+
+### Redis Monitoring
+
+```bash
+# Connect to Redis
+docker exec -it redis redis-cli
+
+# View keys
+KEYS *
+
+# Check session
+GET "session:user_123"
+```
+
+---
+
+## 🗺 Roadmap
+
+### Phase 1: Core Features ✅
+- [x] User authentication & authorization
+- [x] LinkedIn profile management
+- [x] Basic outreach automation
+- [x] Campaign system
+- [x] Action tracking
+- [x] Session management
+
+### Phase 2: Enhanced Features 🚧
+- [ ] AI-powered message generation (OpenAI)
+- [ ] CAPTCHA solver integration (2Captcha)
+- [ ] Webhook notifications
+- [ ] Email notifications (Gmail API)
+- [ ] Advanced analytics dashboard
+- [ ] Campaign A/B testing
+
+### Phase 3: Scale & Performance 📋
+- [ ] Horizontal scaling support
+- [ ] Multi-region deployment
+- [ ] Advanced rate limiting
+- [ ] Connection pooling optimization
+- [ ] CDN integration for static assets
+
+### Phase 4: Enterprise Features 📋
+- [ ] SSO integration (SAML, OAuth)
+- [ ] Team management
+- [ ] Role-based access control (RBAC)
+- [ ] Audit logs
+- [ ] White-label support
+
+---
+
+## 🤝 Contributing
+
+Contributions are welcome! Please follow these steps:
+
+1. Fork the repository
+2. Create a feature branch (`git checkout -b feature/amazing-feature`)
+3. Commit your changes (`git commit -m 'Add amazing feature'`)
+4. Push to the branch (`git push origin feature/amazing-feature`)
+5. Open a Pull Request
+
+---
+
+## 📄 License
+
+This project is proprietary and confidential.
+
+---
+
+## 📞 Support
+
+For issues, questions, or feature requests:
+- **Email**: support@yourdomain.com
+- **Issues**: GitHub Issues
+- **Documentation**: https://docs.yourdomain.com
+
+---
+
+## ⚠️ Disclaimer
+
+This tool is for educational and legitimate business purposes only. Users are responsible for complying with LinkedIn's Terms of Service and applicable laws. The authors are not liable for misuse of this software.
+
+**Use responsibly and ethically.**
+
+---
+
+**Made with ❤️ by Your Team**

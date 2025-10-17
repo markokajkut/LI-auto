@@ -1,22 +1,23 @@
 from fastapi import Depends, HTTPException, Header
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from sqlalchemy.ext.asyncio import AsyncSession
-from redis.asyncio import Redis
-from app import crud, database
+from redis.asyncio import Redis as RedisAsync
+from app import crud_async, database
 from app import redis
+from app.models import User
 from app.settings import SECRET_KEY, ALGORITHM
 
+security = HTTPBearer()
 
 async def get_current_user(
-    token: str = Header(..., alias="Authorization"),
+    credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(database.get_db)
-):
+) -> User:
     """
     Extract and validate JWT from the Authorization header.
     """
-    if not token.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Invalid authorization header")
-    token = token.replace("Bearer ", "")
+    token = credentials.credentials
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         user_id = int(payload.get("sub"))
@@ -25,18 +26,16 @@ async def get_current_user(
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
         
-    user = await crud.get_user_by_id(db, user_id)
+    user = await crud_async.get_user_by_id(db, user_id)
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     return user
     
-async def get_current_admin(user=Depends(get_current_user)):
-    if not user.is_admin:
-        raise HTTPException(status_code=403, detail="Admin privileges required")
-    return user
+# Admin check is now handled directly in admin endpoints
+# This provides more flexibility and clearer error messages
 
 # Dependency for FastAPI
-async def get_redis() -> Redis:
-    if not redis.redis_client:
-        raise RuntimeError("Redis client is not initialized")
-    return redis.redis_client
+async def get_redis() -> RedisAsync:
+    if not redis.redis_client_async:
+        raise RuntimeError("Redis asynchronous client is not initialized")
+    return redis.redis_client_async

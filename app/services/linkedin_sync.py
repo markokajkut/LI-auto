@@ -1,0 +1,1193 @@
+import time
+import os
+import json
+import random
+from playwright.sync_api import sync_playwright, Playwright, BrowserContext, Page
+from fake_useragent import UserAgent
+from typing import Any, Optional
+from datetime import datetime, timedelta    
+
+from app.settings import FERNET, logger, COOKIES_EXPIRATION_TIME
+from app.redis import get_redis_sync
+from app.services.proxy import Proxy  # if used
+from app.database import SyncSessionLocal
+from app.crud_sync import get_linkedin_session, save_linkedin_session
+
+class LinkedInService:
+    def __init__(self, email: str, password: str, cookies=None, user_agent=None):
+        self.proxies = []
+        self.email = email
+        self.password = password
+        self.playwright: Optional[Playwright] = None
+        self.browser_context: Optional[BrowserContext] = None
+        self.page: Optional[Page] = None
+        self.browser = None
+        self.cookies = cookies
+        self.user_agent = user_agent
+
+    @staticmethod
+    def human_delay(min_sec=1, max_sec=5):
+        """Simulate human-like delay in synchronous code."""
+        time.sleep(random.uniform(min_sec, max_sec))
+
+    def is_alive(self) -> bool:
+        try:
+            if not self.page or not self.browser:
+                return False
+            return not self.page.is_closed() and self.browser.is_connected()
+        except Exception:
+            return False
+
+    def close(self) -> bool:
+        try:
+            if self.is_alive():  # and self.browser.is_connected():
+                self.browser.close()
+                return True
+            return False
+        except Exception:
+            return False
+
+    def start(
+        self, 
+        use_proxies: bool = False, 
+        max_proxy_retries: int = 20
+    ):
+        """Start Playwright and launch browser, keep it persistent."""
+
+        self.playwright = sync_playwright().start()
+
+        # Initialize Redis
+        # self.redis_client = get_redis_sync()
+
+        # # Use user agent stored in Redis
+        # user_agent_key = f"user_agent:{self.email}"
+        # user_agent_data = self.redis_client.get(user_agent_key)
+        # if user_agent_data:
+        #     user_agent = json.loads(user_agent_data).get("user_agent")
+        # if not self.user_agent:
+        #     ua = UserAgent()
+        #     self.user_agent = ua.random
+        #     # Retry until we get a desktop user agent
+        #     while any(x in self.user_agent.lower() for x in ["mobile", "iphone", "ipad", "android"]):
+        #         self.user_agent = ua.random
+
+        # Configure browser context
+        browser_context_options = {
+            # "viewport": {"width": 1280, "height": 720},
+            "viewport": None,
+            "extra_http_headers": {"Accept-Language": "en-US,en;q=0.9"}
+        }
+        if self.user_agent:
+            browser_context_options.update({"user_agent": self.user_agent})
+
+        # Disable WebRTC / bot detection
+        bot_stealth_js_script = """
+            Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+            Object.defineProperty(navigator, 'platform', {get: () => 'Win32'});
+            Object.defineProperty(window, 'RTCPeerConnection', {value: undefined});
+            Object.defineProperty(window, 'webkitRTCPeerConnection', {value: undefined});
+            Object.defineProperty(window, 'mozRTCPeerConnection', {value: undefined});
+            Object.defineProperty(navigator, 'getUserMedia', {value: undefined});
+            Object.defineProperty(navigator, 'webkitGetUserMedia', {value: undefined});
+            Object.defineProperty(navigator, 'mozGetUserMedia', {value: undefined});
+        """
+
+        # cookies = None
+        # # Load cookies from Redis
+        # cookies_key = f"cookies:{self.email}"
+        # cookies_data = self.redis_client.get(cookies_key)
+        # if cookies_data:
+        #     cookies = json.loads(FERNET.decrypt(cookies_data).decode())
+
+        logger.info("Starting session without proxy...")
+        self.browser = self.playwright.chromium.launch(headless=False, slow_mo=100)  # FOR LOCAL DEVELOPMENT
+        # self.browser = self.playwright.chromium.launch(
+        #     headless=True, 
+        #     args=["--no-sandbox", "--disable-setuid-sandbox"]
+        # )
+        self.browser_context = self.browser.new_context(**browser_context_options)
+        
+        # restore cookies if available (after browser_context is created)
+        if self.cookies:
+            try:
+                self.browser_context.add_cookies(self.cookies)
+            except Exception as e:
+                logger.warning(f"Failed to restore cookies for {self.email}: {e}")
+        # if self.cookies:
+        #     self.browser_context.add_cookies(self.cookies)
+        self.browser_context.add_init_script(bot_stealth_js_script)
+        self.page = self.browser_context.new_page()
+
+        # if use_proxies:
+        #     self.proxies = Proxy().load_all_proxies()
+        # if self.proxies:
+        #     proxy_list = random.sample(self.proxies, k=max_proxy_retries)
+
+        #     for i, proxy in enumerate(proxy_list):
+        #         logger.info(f"Starting browser with proxy {i+1}/{max_proxy_retries}: {proxy['server']}")
+        #         browser_context_options["proxy"] = proxy
+        #         try:
+        #             self.browser = self.playwright.chromium.launch(headless=False, slow_mo=100, args=["--start-maximized"])
+        #             self.browser_context = self.browser.new_context(**browser_context_options)
+        #             if self.cookies:
+        #                 self.browser_context.add_cookies(self.cookies)
+        #             self.browser_context.add_init_script(bot_stealth_js_script)
+        #             self.page = self.browser_context.new_page()
+        #             if proxy:
+        #                 try:
+        #                     # Test proxy if applicable
+        #                     if not self.test_proxy(self.page, proxy, timeout=30000):
+        #                         logger.warning(f"Skipping proxy {proxy['server']} due to test failure.")
+        #                         self.browser.close()
+        #                         continue
+        #                     else:
+        #                         logger.warning(f"Proxy {proxy['server']} is working.")
+        #                         break  # Exit loop if proxy works
+        #                 except Exception as e:
+        #                     logger.error(f"Error occurred while testing proxy {proxy['server']}: {e}")
+        #                     continue
+        #         except Exception as e:
+        #             logger.error(f"Failed to launch browser with proxy {proxy['server']}: {e}")
+        #             continue
+        #     logger.error(f"All proxies failed after {max_proxy_retries} attempts.")
+        #     self.browser.close()
+        
+
+        # self.redis_client.close()
+
+    def test_proxy(self, page, proxy, timeout=15000):
+        """Test if a proxy is working by navigating to a test site."""
+        logger.info(f"Testing proxy: {proxy['server']}")
+        try:
+            page.goto("https://www.whatismyipaddress.com", wait_until="domcontentloaded", timeout=timeout)
+            ip_content = page.content()
+            logger.info(f"Proxy test successful for {proxy['server']}. Current IP (partial content): {ip_content[:200]}")
+            return True
+        except Exception as e:
+            if "net::ERR_TUNNEL_CONNECTION_FAILED" in str(e):
+                logger.warning(f"Proxy {proxy['server']} connection failed...")
+            elif "Timeout" in str(e):
+                logger.warning(f"Proxy {proxy['server']} request timed out...")
+            else:
+                logger.warning(f"Proxy test failed for {proxy['server']}: {e}")
+            return False
+
+
+    # def get_session_data(self, outreach_profile_id: int) -> tuple:
+    #     cookies_key = f"cookies:{self.email}"
+    #     user_agent_key = f"user_agent:{self.email}"
+
+    #     cookies = self.redis_client.get(cookies_key)
+    #     user_agent = self.redis_client.get(user_agent_key)
+
+    #     if cookies and user_agent:
+    #         return (
+    #             json.loads(FERNET.decrypt(cookies).decode()),
+    #             json.loads(user_agent).get("user_agent")
+    #         )
+
+    #     # Redis miss → check DB
+    #     with SyncSessionLocal() as db:  # replace AsyncSessionLocal with SessionLocal for sync
+    #         session = get_linkedin_session_sync(db, outreach_profile_id)
+    #     if session and session.cookies and session.user_agent:
+    #         cookies = json.loads(FERNET.decrypt(session.cookies.encode()).decode())
+    #         user_agent = session.user_agent
+
+    #         # repopulate Redis for faster next login
+    #         self.redis_client.setex(cookies_key, COOKIES_EXPIRATION_TIME, session.cookies.encode())
+    #         self.redis_client.setex(user_agent_key, COOKIES_EXPIRATION_TIME, json.dumps({"user_agent": user_agent}))
+    #         return cookies, user_agent
+
+    #     return None, None
+    
+    def login(self, outreach_profile_id: int) -> bool:
+        """Login to LinkedIn with optional proxy rotation."""
+        if not self.is_alive():
+            logger.info("Not alive")
+            self.start()  # make sure browser/page exists
+
+        # cookies_key = f"cookies:{self.email}"
+        # user_agent_key = f"user_agent:{self.email}"
+
+        # # --- Step 1: Try to restore session from Redis/DB ---
+        # cookies, user_agent = self.get_session_data(outreach_profile_id)
+        if self.cookies and self.user_agent:
+            logger.info(f"Found stored session for {self.email}, trying to restore...")
+            # Set user agent
+            self.browser_context = self.browser.new_context(user_agent=self.user_agent)
+            self.page = self.browser_context.new_page()
+
+            # Set cookies
+            self.browser_context.add_cookies(self.cookies)
+
+            # Try direct navigation to feed
+            self.page.goto("https://www.linkedin.com/feed/", wait_until="domcontentloaded", timeout=60000)
+            self.human_delay()
+
+            if self.page.url.startswith("https://www.linkedin.com/feed/"):
+                logger.info("Restored session successfully via cookies.")
+                return True
+            else:
+                logger.warning("Stored session invalid, falling back to normal login...")
+
+        # --- Step 2: Do normal login with credentials ---
+        # Navigate to LinkedIn login page first
+        self.page.goto("https://www.linkedin.com/login", wait_until="domcontentloaded", timeout=60000)
+        self.human_delay()
+
+        # Handle welcome back screen
+        login_as_button = self.page.locator('button[aria-label^="Login as"]')
+        if login_as_button.count() > 0:
+            login_as_button.first.click()
+            self.human_delay()
+            logger.info("Clicked 'Login as' button")
+        if self.page.url.startswith("https://www.linkedin.com/feed/"):
+            logger.info("User is already logged in.")
+            return True
+            # self.human_delay()
+        else:
+            logger.info("No 'Login as' button found, proceeding with standard login")
+            self.human_delay()
+            # Fill credentials
+            self.page.fill('input[name="session_key"]', self.email)
+            self.human_delay()
+            self.page.fill('input[name="session_password"]', self.password)
+            self.human_delay()
+            self.page.click('button[type="submit"]')
+            self.human_delay()
+            self.page.wait_for_load_state("domcontentloaded", timeout=60000)
+
+        # --- Step 3: Detect login success/failure ---
+        # logged_in = False
+        if self.page.url.startswith("https://www.linkedin.com/error_pages/unsupported-browser"):
+            logger.warning("Unsupported browser detected.")
+            # logged_in = False
+            return False
+        if self.page.url.startswith("https://www.linkedin.com/feed/"):
+            return True
+        elif self.page.is_visible('img[alt*="Photo of"]'):
+            return True
+
+        # if logged_in:
+        #     logger.info("Login successful!")
+
+        #     # --- Step 4: Store cookies and user agent ---
+        #     cookies = self.browser_context.cookies()
+        #     encrypted_cookies = FERNET.encrypt(json.dumps(cookies).encode())
+        #     user_agent = self.page.evaluate("navigator.userAgent")
+        #     user_agent_dict = {"user_agent": user_agent}
+
+        #     # Save to Redis
+        #     self.redis_client.setex(cookies_key, COOKIES_EXPIRATION_TIME, encrypted_cookies)
+        #     self.redis_client.setex(user_agent_key, COOKIES_EXPIRATION_TIME, json.dumps(user_agent_dict))
+        #     logger.info(f"Stored session in Redis for {self.email}")
+
+        #     with SyncSessionLocal() as db:
+        #         save_linkedin_session_sync(
+        #             db=db,
+        #             outreach_profile_id=outreach_profile_id,
+        #             cookies=json.dumps(cookies),
+        #             user_agent=user_agent,
+        #         )
+        #         logger.info(f"Stored session in DB for {self.email}")
+        #     return True
+
+        # --- Step 5: Handle 2FA / checkpoint ---
+        elif self.page.is_visible('input[name="pin"]') or "checkpoint" in self.page.url:
+            logger.warning("2FA or checkpoint detected. Manual intervention may be required.")
+            # Here the 2captcha logic will be added
+            return False
+            # logged_in = False
+        else:
+            logger.error("Login failed, something went wrong...")
+            return False
+            # logged_in = False
+
+    def get_session_data(self) -> tuple[list, str]:
+        """
+        Return cookies and user agent for persistence.
+        """
+        return self.browser_context.cookies(), self.page.evaluate("navigator.userAgent")
+
+    def goto_profile(self, profile_url: str) -> Page | bool:
+        """
+        Go to target profile page - returns that page, or False if unsuccessful
+        """
+        # Visit profile URL
+        self.page.goto(profile_url, wait_until="domcontentloaded")
+
+        # Handle LinkedIn Authwall redirect
+        if "linkedin.com/authwall" in self.page.url:
+            logger.warning("Hit authwall, trying to bypass...")
+
+            # Try to click "Sign in" / "Continue"
+            try:
+                btn = self.page.locator("button:has-text('Sign in'), a:has-text('Sign in'), button:has-text('Continue')")
+                btn.first.scroll_into_view_if_needed()
+                btn.first.click()
+                self.page.wait_for_load_state("domcontentloaded", timeout=60000)
+                if self.page.url.startswith("https://www.linkedin.com/in/"):
+                    logger.info("Bypassed authwall")
+                    return self.page
+                if "linkedin.com/authwall" in self.page.url:
+                    logger.warning("Still on authwall...")
+                    if self.page.locator("h1:has-text('Join Linkedin')").count() > 0:
+                        logger.info("Detected Join Linkedin prompt.")
+                        sign_in_btn = self.page.locator("button:has-text('Sign in'), a:has-text('Sign in')")
+                        sign_in_btn.first.scroll_into_view_if_needed()
+                        sign_in_btn.first.click()
+                        self.page.wait_for_load_state("domcontentloaded", timeout=60000)
+                        if self.page.locator("h1:has-text('Sign in')").count() > 0:
+                            logger.info("Detected Sign in prompt.")
+                            self.page.fill('input[name="session_key"]', self.email)
+                            self.human_delay()
+                            self.page.fill('input[name="session_password"]', self.password)
+                            self.human_delay()
+                            self.page.click('button[type="submit"]', has_text="Sign in")
+                            self.human_delay()
+                            self.page.wait_for_load_state("domcontentloaded", timeout=60000)
+                            if self.page.url.startswith("https://www.linkedin.com/in/"):
+                                logger.info("Bypassed authwall")
+                                return self.page
+                    else:
+                        logger.warning("Different authwall scenario...")
+                        return False
+
+                # Welcome screen - redirect to linkedin.com
+                if "linkedin.com" in self.page.url:
+                    welcome_text = self.page.locator("h1").first
+                    if welcome_text.count() == 0:
+                        logger.error("Login redirect:Welcome text not found...")
+                        return False
+                    welcome_text_content = welcome_text.text_content()
+                    if "Welcome to your professional community" in welcome_text_content:
+                        logger.info("Login redirect: Detected welcome screen, trying to click 'Sign in as'...")
+                        sign_in_as_link = self.page.locator(("a[href='https://www.linkedin.com/login']")).first
+                        if sign_in_as_link:
+                            sign_in_as_link.click()
+                            self.page.wait_for_load_state("domcontentloaded", timeout=60000)
+                            if self.page.url.startswith("https://www.linkedin.com/in/"):
+                                logger.info("Bypassed authwall")
+                                return self.page
+            except Exception as e:
+                logger.error(f"Could not bypass authwall: {e}")
+
+        return self.page
+    
+    def fetch_profile_info(self, profile_url: str) -> dict[str, Any] | None:
+        """
+        Get target profile information - name, title, location, about
+        """
+        profile_data = {}
+
+        self.goto_profile(profile_url)
+        self.human_delay()
+
+        # --- Top card: Name, Lastname, Title, Location ---
+        try:
+            top_card = self.page.locator("section.artdeco-card").first
+            profile_data["name"] = top_card.locator("h1").text_content()
+            if profile_data["name"]:
+                name_parts = profile_data["name"].strip().split()
+                profile_data["name"] = name_parts[0]
+                profile_data["lastname"] = " ".join(name_parts[1:])
+            else:
+                profile_data["name"] = None
+                profile_data["lastname"] = None
+            profile_data["title"] = top_card.locator("div.text-body-medium").text_content()
+            profile_data["location"] = top_card.locator("span.text-body-small.inline.t-black--light.break-words").text_content()
+
+            profile_data["title"] = profile_data["title"].strip() if profile_data["title"] else None
+            profile_data["location"] = profile_data["location"].strip() if profile_data["location"] else None
+            logger.info("Top card info added...")
+        except Exception:
+            logger.warning("Top card info not found...")
+
+        # --- About Section ---
+        try:
+            about_area = self.page.locator(
+                "section.artdeco-card.pv-profile-card",
+            ).filter(has=self.page.locator("h2.pvs-header__title >> span.visually-hidden", has_text="About")).first
+            about_area_narrow = about_area.locator("span.visually-hidden")
+            profile_data["about"] = about_area_narrow.nth(1).inner_text()
+            logger.info("About section added...")
+        except Exception:
+            logger.warning("About section not found...")
+
+        # --- Connection / Message / Pending Buttons ---
+        try:
+            connect_btn = top_card.locator(
+                "button[aria-label*='Invite to connect'], button:has-text('Connect')"
+            ).first
+
+            message_btn = top_card.locator(
+                "button:has-text('Message'), button[aria-label*='Message']"
+            ).first
+
+            pending_btn = top_card.locator(
+                "button:has-text('Pending'), button[aria-label*='Pending']"
+            ).first
+
+            more_dropdown = top_card.locator('[id*="ember"].artdeco-dropdown').first
+            if more_dropdown.count() > 0:
+                list_items = more_dropdown.locator('[aria-hidden="true"] ul li')
+                texts = list_items.all_text_contents()
+                texts = [text.strip() for text in texts]
+
+            if texts:
+                for text in texts:
+                    if 'Remove Connection' in text:
+                        profile_data["connected"] = True
+                        profile_data["connection_pending"] = False
+                        #profile_data["can_message"] = True
+                        break
+                    if 'Pending' in text:
+                        profile_data["connection_pending"] = True
+                        profile_data["connected"] = False
+                        #profile_data["can_message"] = False
+                        break
+                    if 'Connect' in text:
+                        profile_data["connected"] = False
+                        #profile_data["can_message"] = False
+
+            if connect_btn.count() > 0:
+                profile_data["connected"] = False
+                #profile_data["can_message"] = False
+            if pending_btn.count() > 0:
+                profile_data["connection_pending"] = True
+                profile_data["connected"] = False
+                #profile_data["can_message"] = False
+
+            logger.info("Profile status data added...")
+        except Exception:
+            logger.error("Error during profile status data extraction...")
+
+        return profile_data
+    
+    # ---------- SEND CONNECTION REQUEST ----------
+    def send_connection_request(self, profile_url: str, message=None) -> bool:
+        """
+        Send connection request, from outreach to target profile
+        """
+        try:
+            logger.info(f"Visiting profile {profile_url}...")
+            self.goto_profile(profile_url)
+            self.human_delay()
+
+            main_part = self.page.locator("main")
+            if main_part.count() == 0:
+                return False
+
+            top_card = main_part.first.locator("section.artdeco-card")
+            if top_card.count() == 0:
+                return False
+            
+            # Look for Connect button inside top_card first
+            connect_btn = top_card.first.locator(
+                "button[aria-label*='Invite to connect'], button:has-text('Connect')"
+            )
+            if connect_btn.count() > 0:
+                connect_btn.first.click()
+                logger.info("Clicked Connect button from the top card")
+                self.human_delay()
+                if message:
+                    send_with_note_response = self.send_additional_note_on_conn_request(profile_url, message)
+                    return send_with_note_response
+                send_without_note_response = self.handle_send_without_note_modal(profile_url)
+                return send_without_note_response
+            else:
+                # More dropdown menu text
+                more_dropdown = top_card.first.locator('[id*="ember"].artdeco-dropdown')
+                # go inside aria-hidden="true" child, then into the ul > li
+                if more_dropdown.count() == 0:
+                    logger.error("More dropdown not found")
+                    return False
+                list_items = more_dropdown.first.locator('[aria-hidden="true"] ul li')
+                if list_items.count() == 0:
+                    logger.error("No list items in more dropdown")
+                    return False
+                # get all text contents
+                texts = list_items.all_text_contents()
+                texts = [text.strip() for text in texts]
+                if 'Connect' not in texts:
+                    logger.error("Connect button not found in More actions dropdown")
+                    return False
+                logger.info("Found Connect button in More dropdown")
+                # First, open the dropdown
+                more_actions_btn = main_part.first.locator('button[aria-label*="More actions"]')
+                if more_actions_btn.count() == 0:
+                    logger.warning("More actions button not found")
+                    return False
+                more_actions_btn.first.click()
+                self.human_delay()
+                # Now click "Connect"
+                invite_to_connect = main_part.first.locator('div[role="button"][aria-label^="Invite"][aria-label$="to connect"]').first
+                if invite_to_connect.count() == 0:
+                    logger.warning("Connect button not found in More actions dropdown")
+                    return False
+                self.human_delay()
+                invite_to_connect.first.click()
+                logger.info("Clicked Connect from More actions dropdown")
+                if message:
+                    send_with_note_response = self.send_additional_note_on_conn_request(profile_url, message)
+                    return send_with_note_response
+                send_without_note_response = self.handle_send_without_note_modal(profile_url)
+                return send_without_note_response
+        except Exception as e:
+            logger.error(f"Error sending connection request to {profile_url}: {e}")
+            return False
+        
+    # def check_connection_status(self, profile_url: str) -> str:
+    #     """Check if user is connected."""
+    #     self.page.goto(profile_url)
+    #     time.sleep(2)
+    #     connect_btn = top_card.locator(
+    #             "button[aria-label*='Invite to connect'], button:has-text('Connect')"
+    #         ).first
+    #     connect_btn = self.page.query_selector('button:has-text("Connect")')
+    #     if not connect_btn:
+    #         logger.info("Connection established.")
+    #         return "connected"
+    #     logger.info("Connection still pending.")
+    #     return "pending"
+
+    def handle_send_without_note_modal(self, profile_url: str) -> bool:
+        """
+        Send message, declining additional note
+        """
+        try:
+            modal_window = self.page.locator('div[role="dialog"][aria-labelledby*="send-invite-modal"]')
+            if modal_window.count() == 0:
+                logger.error("Connection request 'additional notes' modal not found")
+                return False
+            logger.info("Found connection request modal")
+            send_without_note_btn = modal_window.first.locator('button[aria-label*="Send without a note"]')
+            if send_without_note_btn.count() == 0:
+                logger.error("Send without note button not found in modal")
+                return False
+            send_without_note_btn.first.click()
+            logger.info(f"Sent connection request to {profile_url}")
+            return True
+        except Exception as e:
+            logger.error(f"Error occurred while handling 'send without note' modal: {e}")
+            return False
+        
+    def send_additional_note_on_conn_request(self, profile_url, message: str) -> bool:
+        """
+        Send additional message, when sending connection request
+        """
+        try:
+            # Validate message length first
+            if len(message) > 300:
+                logger.error("Message is too long, not sending. Needs to be 300 characters or less.")
+                return False
+            
+            modal_outlet = self.page.locator('div[id*="modal-outlet"]')
+            if modal_outlet.count() == 0:
+                logger.error("Connection request 'additional notes' modal outlet not found")
+                return False
+            logger.info("Found connection request modal outlet")
+            
+            modal_window = modal_outlet.first.locator('div[role="dialog"][aria-labelledby*="send-invite-modal"]')
+            if modal_window.count() == 0:
+                logger.error("Connection request 'additional notes' modal not found")
+                return False
+            logger.info("Found connection request modal")
+            
+            add_note_btn = modal_window.first.locator('button[aria-label*="Add"][aria-label*="note"]')
+            if add_note_btn.count() == 0:
+                logger.error("Add note button not found in modal")
+                return False    
+            logger.info("Add note button found in modal")
+            add_note_btn.first.click()
+            self.human_delay(2, 3)  # Wait for textarea to appear
+            
+            # Try multiple selector strategies for the textarea
+            text_area = None
+            
+            # Strategy 1: Look for textarea with name="message"
+            text_area = modal_window.locator('textarea[name="message"]')
+            if text_area.count() > 0:
+                logger.info("Found textarea using name='message'")
+            else:
+                # Strategy 2: Look for textarea with id="custom-message"
+                text_area = modal_window.locator('textarea[id="custom-message"]')
+                if text_area.count() > 0:
+                    logger.info("Found textarea using id='custom-message'")
+                else:
+                    # Strategy 3: Look for any textarea inside the modal
+                    text_area = modal_window.locator('textarea')
+                    if text_area.count() > 0:
+                        logger.info(f"Found {text_area.count()} textarea(s) in modal using generic selector")
+                    else:
+                        # Strategy 4: Look within the relative div
+                        relative_area = modal_window.locator('div.relative')
+                        if relative_area.count() > 0:
+                            logger.info("Found relative area, searching for textarea inside")
+                            text_area = relative_area.first.locator('textarea')
+                            if text_area.count() == 0:
+                                # Try with class containing 'ember'
+                                text_area = relative_area.first.locator('textarea[class*="ember"]')
+                        
+                        if text_area.count() == 0:
+                            logger.error("Text area not found in modal after trying all strategies")
+                            # Log the modal HTML for debugging
+                            modal_html = modal_window.first.inner_html()
+                            logger.debug(f"Modal HTML snippet: {modal_html[:500]}")
+                            return False
+            
+            logger.info(f"Text area found, attempting to fill with message (length: {len(message)})")
+            
+            # Wait for textarea to be visible and enabled
+            text_area.first.wait_for(state="visible", timeout=5000)
+            
+            # Click to focus
+            text_area.first.click()
+            self.human_delay(1, 2)
+            
+            # Clear any existing text
+            text_area.first.fill("")
+            self.human_delay()
+            
+            # Fill the message using type for more human-like behavior
+            text_area.first.press_sequentially(message, delay=50)
+            self.human_delay(1, 2)
+            
+            # Verify the text was entered
+            entered_text = text_area.first.input_value()
+            if entered_text != message:
+                logger.warning(f"Text verification failed. Expected: '{message}', Got: '{entered_text}'")
+                # Try filling again
+                text_area.first.fill(message)
+                self.human_delay()
+            
+            send_btn = modal_window.first.locator('button[aria-label*="Send"]')
+            if send_btn.count() == 0:
+                logger.error("Send button not found in modal")
+                return False
+            logger.info("Send button found in modal")
+            send_btn.first.click()
+            self.human_delay()
+            logger.info(f"Sent additional note to {profile_url}")
+            return True                    
+        except Exception as e:
+            logger.error(f"Error occurred while sending additional note: {e}")
+            import traceback
+            logger.error(f"Traceback: {traceback.format_exc()}")
+            return False
+        
+    def open_messaging_interface(self, profile_url: str) -> bool:
+        """
+        Open the messaging interface for a profile.
+        Only works for already connected profiles
+        """
+        try:
+            # If not already on profile page, go there
+            if profile_url not in self.page.url:
+                logger.info(f"Visiting profile {profile_url}...")
+                self.goto_profile(profile_url)
+                self.human_delay()
+            top_card = self.page.locator("section.artdeco-card").first
+            if top_card.count() == 0:
+                logger.error("Top card not found...")
+                return False
+            # Look for Message button inside top_card
+            message_btn = top_card.locator(
+                "button:has-text('Message'), button[aria-label*='Message']"
+            ).first
+            if message_btn.count() == 0:
+                logger.warning("Message button not found in the top card")
+                logger.info("Attempting to find message button in the 'More' dropdown...")
+                # More dropdown menu text
+                more_dropdown = top_card.locator('[id*="ember"].artdeco-dropdown').first
+                # go inside aria-hidden="true" child, then into the ul > li
+                if more_dropdown.count() == 0:
+                    logger.error("More dropdown not found")
+                    return False
+                list_items = more_dropdown.locator('[aria-hidden="true"] ul li')
+                # get all text contents
+                texts = list_items.all_text_contents()
+                texts = [text.strip() for text in texts]
+                if 'Message' not in texts:
+                    logger.error("Message button not found in More dropdown")
+                    return False
+                logger.info("Found Message button in More dropdown")
+                # First, open the dropdown
+                more_actions_btn = self.page.locator('button[aria-label*="More actions"]').first
+                if more_actions_btn.count() == 0:
+                    logger.error("More actions button not found")
+                    return False
+                more_actions_btn.click()
+                self.human_delay()
+                # Now click "Message"
+                message_btn = self.page.locator('div[role="button"][aria-label*="Message"]').first
+                if message_btn.count() == 0:
+                    logger.error("Message button not found in More dropdown")
+                    return False
+                message_btn.click()
+                logger.info("Clicked Message from More actions dropdown")
+                self.human_delay()
+                return True
+            message_btn.click()
+            logger.info("Clicked Message button from the top card")
+            self.human_delay()
+            return True
+        except Exception as e:
+            logger.error(f"Error opening messaging interface for {profile_url}: {e}")
+            return False
+
+    def enter_message_and_send(self, profile_url: str, message: str, message_retries: int = 3) -> bool:
+        """
+        Enter message in the chatbox and hit Enter/Send
+        """
+        message_textbox = self.page.locator('div[role="textbox"][aria-label*="Write a message"]').first
+        if message_textbox.count() == 0:
+            logger.error("Couldn't find message textbox")
+            return False
+        message_textbox.click()
+        self.human_delay()
+        # Clean message box
+        message_textbox.type("")
+        message_textbox.press_sequentially(message, delay=50)
+        self.human_delay(5, 10)
+        for attempt in range(message_retries):
+            # Click Send button explicitly
+            msg_submit_btn = self.page.locator('button[type="submit"][class*="send-button"]').first
+            if msg_submit_btn.count() == 0:
+                logger.warning("Couldn't find message submit button")
+                # Press Enter to send
+                message_textbox.click()
+                message_textbox.press("Control+Enter")
+                logger.info("Pressed Ctrl+Enter to send message")
+            else:
+                msg_submit_btn.click()
+                logger.info("Clicked Send button explicitly to send message")
+
+            try:
+                # wait for LinkedIn's "Message sent" toast/confirmation
+                self.page.wait_for_selector("text=Message sent", timeout=3000)
+                logger.info(f"Message sent to {profile_url}")
+                return True
+            except:
+                logger.warning(f"Attempt {attempt+1} failed, retrying...")
+                self.human_delay()
+        logger.error(f"Failed to send message after {message_retries} retries.")
+        return False
+    
+    def send_message(self, profile_url: str, message: str) -> bool:
+        """
+        Send a message to a profile.
+        Only works for already connected profiles
+        """
+        try:
+            msg_interface_opened = self.open_messaging_interface(profile_url)
+            if not msg_interface_opened:
+                logger.error(f"Could not send message: cannot open messaging interface for {profile_url}")
+                return False
+            msg_status = self.enter_message_and_send(profile_url, message)
+            return msg_status
+        except Exception as e:
+            logger.error(f"Error messaging {profile_url}: {e}")
+            return False
+        
+    def get_all_messages_from_chat(self, profile_url: str) -> list[dict[str, Any]] | bool:
+        """
+        Get all messages from one chat
+        """
+        try:
+            logger.info(f"Fetching all messages from chat with {profile_url}...")
+            msg_interface_opened = self.open_messaging_interface(profile_url)
+            if not msg_interface_opened:
+                logger.error(f"Could not send message: cannot open messaging interface for {profile_url}")
+                return False
+
+            messages_container = self.page.locator('div.msg-s-message-list-container')
+            if messages_container.count() == 0:
+                logger.error("Messages container not found...")
+                return False
+
+            chat_box = messages_container.first.locator("div.msg-s-message-list")
+            prev_count = 0
+
+            while True:
+                chat_box.evaluate("el => el.scrollBy(0, -5000)")
+                self.page.wait_for_timeout(1000)
+
+                messages = chat_box.locator("li.msg-s-message-list__event")
+                count = messages.count()
+                if count == prev_count:
+                    break
+                prev_count = count
+
+            logger.info(f"Total messages found: {count}")
+
+            if count == 0:
+                logger.info("No messages found in the chat")
+                return []
+            all_messages = []
+
+            for i in range(count):
+                item = messages.nth(i)
+                try:
+                    date_item = item.locator("time.msg-s-message-list__time-heading")
+                    if date_item.count() == 0:
+                        date_text = all_messages[i-1]["date"] if i > 0 else None
+                    else:
+                        date_text = date_item.first.inner_text()
+                        if len(date_text.split(",")) == 1:
+                            date_text = date_text + ", " + str(datetime.now().year)
+
+                    msg_item = item.locator("div.msg-s-event-listitem").first
+                    msg_metadata = msg_item.locator("div.msg-s-message-group__meta").first
+
+                    sender = msg_metadata.locator("a")
+                    if sender.count() == 0:
+                        sender = all_messages[i-1]["sender"] if i > 0 else None
+                    else:
+                        sender = sender.first.inner_text()
+
+                    time_element = msg_metadata.locator("time")
+                    if time_element.count() == 0:
+                        time = all_messages[i-1]["time"] if i > 0 else None
+                    else:
+                        time = time_element.inner_text()
+
+                    msg_content = msg_item.locator("div.msg-s-event__content")
+                    if msg_content.count() == 0:
+                        content = None
+                    else:
+                        img_container = msg_content.first.locator("div.msg-s-event-listitem__image-container")
+                        if img_container.count() > 0:
+                            img_src = img_container.first.locator("img")
+                            if img_src.count() > 0:
+                                img_url = img_src.first.get_attribute("src")
+                                content = img_url if img_url else None
+                        else:
+                            msg_body = msg_content.first.locator("p.msg-s-event-listitem__body")
+                            if msg_body.count() == 0:
+                                content_elem = msg_item.locator("div.msg-s-event__content")
+                                if content_elem.count() == 0:
+                                    content = None
+                                else:
+                                    content = content_elem.first.inner_text()
+                            else:
+                                content = msg_body.first.inner_text()
+
+                    dt_string = f"{date_text} {time}"
+                    timestamp = datetime.strptime(dt_string, "%b %d, %Y %I:%M %p")
+
+                    all_messages.append({
+                        "sender": sender.strip() if sender else None,
+                        "timestamp": timestamp if timestamp else None,
+                        "date": date_text.strip() if date_text else None,
+                        "time": time.strip() if time else None,
+                        "content": content.strip() if content else None
+                    })
+                except Exception as e:
+                    logger.warning(f"Error extracting a message item: {e}")
+                    continue
+
+            for message in all_messages:
+                message.pop("date", None)
+                message.pop("time", None)
+            return all_messages
+
+        except Exception as e:
+            logger.error(f"Error fetching messages from chat for {profile_url}: {e}")
+            return False
+        
+    def get_all_messages_from_all_chats(self):
+        def normalize_date_string(value: str) -> str:
+            value = value.strip().upper()
+            today = datetime.today()
+            weekdays = ["MONDAY", "TUESDAY", "WEDNESDAY", 
+                        "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]
+            if value in weekdays:
+                target_weekday = weekdays.index(value)
+                today_weekday = today.weekday()
+                days_diff = (today_weekday - target_weekday) % 7
+                target_date = today - timedelta(days=days_diff)
+                return target_date.strftime("%b %d, %Y").upper()
+            return value
+
+        def parse_short_date(date_str: str) -> datetime:
+            date_str = date_str.strip()
+            current_year = datetime.now().year
+            full_date_str = f"{date_str} {current_year}"
+            try:
+                dt = datetime.strptime(full_date_str, "%b %d %Y")
+                return dt
+            except ValueError as e:
+                raise ValueError(f"Could not parse date '{date_str}': {e}")
+
+        try:
+            logger.info("Fetching all messages from all chats...")
+            self.page.goto("https://www.linkedin.com/messaging/", wait_until="domcontentloaded")
+
+            target_area = self.page.locator("div.scaffold-layout__list-detail-container")
+            if target_area.count() == 0:
+                logger.error("Target area not found...")
+                return False
+
+            conversations_box = target_area.locator("ul[aria-label^='Conversation List']")
+            if conversations_box.count() == 0:
+                logger.error("Conversations box not found...")
+                return False
+
+            conversations_prev_count = 0
+
+            while True:
+                conversations_box.evaluate("el => el.scrollBy(0, 2000)")
+                self.page.wait_for_timeout(3000)
+
+                conversations = conversations_box.locator("li.msg-conversation-listitem")
+                conversations_count = conversations.count()
+                if conversations_count == conversations_prev_count:
+                    break
+                conversations_prev_count = conversations_count
+
+            logger.info(f"Total conversations found: {conversations_count}")
+
+            data = []
+
+            for i in range(conversations_count):
+                conversation_item = conversations.nth(i)
+                conversation_item.click()
+                self.human_delay()
+                messages_area = target_area.locator("div.msg__detail")
+                if messages_area.count() == 0:
+                    logger.error("Messages area not found...")
+                    continue
+
+                participant_name_elem = conversation_item.locator('h3.msg-conversation-listitem__participant-names')
+                participant_name = participant_name_elem.first.inner_text() if participant_name_elem.count() > 0 else None
+
+                header_bar = messages_area.first.locator('div.shared-title-bar__title')
+                if header_bar.count() == 0:
+                    logger.error("Header bar not found...")
+                    continue
+
+                participant_link_elem = header_bar.first.locator('a')
+                participant_link = participant_link_elem.first.get_attribute('href') if participant_link_elem.count() > 0 else None
+
+                sponsored_chat = messages_area.first.locator("div.msg-spinmail-thread-presenter__message")
+                if sponsored_chat.count() > 0:
+                    logger.info("Sponsored message detected, skipping...")
+                    continue
+
+                chat_box = messages_area.first.locator("div.msg-s-message-list")
+                if chat_box.count() == 0:
+                    logger.error("Chat box not found...")
+                    continue
+
+                prev_count = 0
+
+                while True:
+                    chat_box.evaluate("el => el.scrollBy(0, -5000)")
+                    self.page.wait_for_timeout(1000)
+                    messages = chat_box.locator("li.msg-s-message-list__event")
+                    count = messages.count()
+                    if count == prev_count:
+                        break
+                    prev_count = count
+
+                logger.info(f"Total messages found: {count}")
+
+                if count == 0:
+                    logger.info("No messages found in the chat")
+                    continue
+                all_messages = []
+
+                for i in range(count):
+                    item = messages.nth(i)
+                    try:
+                        date_item = item.locator("time.msg-s-message-list__time-heading")
+                        if date_item.count() == 0:
+                            date_text = all_messages[i-1]["date"] if i > 0 else None
+                        else:
+                            date_text = date_item.first.inner_text()
+                            if len(date_text.split(",")) == 1:
+                                date_text = normalize_date_string(date_text)
+                            else:
+                                date_text = date_text + ", " + str(datetime.now().year)
+
+                        msg_item = item.locator("div.msg-s-event-listitem").first
+                        msg_metadata = msg_item.locator("div.msg-s-message-group__meta").first
+
+                        sender = msg_metadata.locator("a")
+                        if sender.count() == 0:
+                            sender = all_messages[i-1]["sender"] if i > 0 else None
+                        else:
+                            sender = sender.first.inner_text()
+
+                        time_element = msg_metadata.locator("time")
+                        if time_element.count() == 0:
+                            time = all_messages[i-1]["time"] if i > 0 else None
+                        else:
+                            time = time_element.inner_text()
+
+                        msg_content = msg_item.locator("div.msg-s-event__content")
+                        if msg_content.count() == 0:
+                            content = None
+                        else:
+                            img_container = msg_content.first.locator("div.msg-s-event-listitem__image-container")
+                            if img_container.count() > 0:
+                                img_src = img_container.first.locator("img")
+                                if img_src.count() > 0:
+                                    img_url = img_src.first.get_attribute("src")
+                                    content = img_url if img_url else None
+                            else:
+                                msg_body = msg_content.first.locator("p.msg-s-event-listitem__body")
+                                if msg_body.count() == 0:
+                                    content_elem = msg_item.locator("div.msg-s-event__content")
+                                    if content_elem.count() == 0:
+                                        content = None
+                                    else:
+                                        content = content_elem.first.inner_text()
+                                else:
+                                    content = msg_body.first.inner_text()
+
+                        dt_string = f"{date_text} {time}"
+                        timestamp = datetime.strptime(dt_string, "%b %d, %Y %I:%M %p")
+
+                        all_messages.append({
+                            "sender": sender.strip() if sender else None,
+                            "timestamp": timestamp if timestamp else None,
+                            "date": date_text.strip() if date_text else None,
+                            "time": time.strip() if time else None,
+                            "content": content.strip() if content else None
+                        })
+                    except Exception as e:
+                        logger.warning(f"Error extracting a message item: {e}")
+                        continue
+
+                for message in all_messages:
+                    message.pop("date", None)
+                    message.pop("time", None)
+
+                data.append({
+                    "participant_name": participant_name.strip() if participant_name else None,
+                    "participant_link": participant_link.strip() if participant_link else None,
+                    "chat_history": all_messages
+                })
+            return data
+
+        except Exception as e:
+            logger.error(f"Error fetching messages from chat for participant_link: {e}")
+            return False
+
+
+
+
+
+
+    # def login(self, outreach_profile_id: int) -> bool:
+    #     """Login to LinkedIn with persistent session."""
+    #     self.page.goto("https://www.linkedin.com/login")
+    #     if "feed" in self.page.url:
+    #         logger.info(f"Already logged in as {self.email}")
+    #         return True
+
+    #     self.page.fill('input#username', self.email)
+    #     self.page.fill('input#password', self.password)
+    #     self.page.click('button[type="submit"]')
+
+    #     self.page.wait_for_timeout(3000)
+    #     if "feed" in self.page.url:
+    #         logger.info(f"Login successful for {self.email}")
+    #         return True
+
+    #     logger.error(f"Login failed for {self.email}")
+    #     return False
+
+    # def is_alive(self) -> bool:
+    #     """Check if browser session is still valid."""
+    #     try:
+    #         self.page.title()
+    #         return True
+    #     except Exception:
+    #         return False
+
+    # def fetch_profile_info(self, profile_url: str) -> dict:
+    #     """Visit a target profile and scrape key information."""
+    #     self.page.goto(profile_url)
+    #     self.page.wait_for_selector('main')
+    #     time.sleep(2)
+
+    #     name = self._safe_inner_text('h1.text-heading-xlarge')
+    #     title = self._safe_inner_text('div.text-body-medium.break-words')
+    #     about = self._safe_inner_text('section.pv-about-section')
+    #     location = self._safe_inner_text('span.text-body-small.inline.t-black--light.break-words')
+
+    #     data = {
+    #         "url": profile_url,
+    #         "name": name,
+    #         "title": title,
+    #         "about": about,
+    #         "location": location
+    #     }
+    #     logger.info(f"Fetched profile info: {data}")
+    #     return data
+
+    # def send_connection_request(self, profile_url: str, note: str | None = None):
+    #     """Send a LinkedIn connection request."""
+    #     self.page.goto(profile_url)
+    #     time.sleep(2)
+    #     connect_btn = self.page.query_selector('button:has-text("Connect")')
+    #     if not connect_btn:
+    #         logger.info("Already connected or Connect button missing.")
+    #         return False
+
+    #     connect_btn.click()
+    #     time.sleep(1)
+    #     if note:
+    #         add_note_btn = self.page.query_selector('button:has-text("Add a note")')
+    #         if add_note_btn:
+    #             add_note_btn.click()
+    #             self.page.fill('textarea[name="message"]', note)
+    #             self.page.click('button:has-text("Send")')
+    #         else:
+    #             self.page.click('button:has-text("Send")')
+    #     else:
+    #         self.page.click('button:has-text("Send")')
+
+    #     logger.info(f"Sent connection request to {profile_url}")
+    #     return True
+
+    # def check_connection_status(self, profile_url: str) -> str:
+    #     """Check if user is connected."""
+    #     self.page.goto(profile_url)
+    #     time.sleep(2)
+    #     connect_btn = self.page.query_selector('button:has-text("Connect")')
+    #     if not connect_btn:
+    #         logger.info("Connection established.")
+    #         return "connected"
+    #     logger.info("Connection still pending.")
+    #     return "pending"
+
+    # def fetch_messages(self, profile_url: str) -> list[dict]:
+    #     """Fetch chat messages from conversation."""
+    #     self.page.goto("https://www.linkedin.com/messaging/")
+    #     self.page.wait_for_timeout(3000)
+    #     messages = []
+
+    #     message_items = self.page.query_selector_all("li.msg-s-message-list__event")
+    #     for msg in message_items:
+    #         sender = msg.query_selector("span.msg-s-message-group__name").inner_text() if msg.query_selector("span.msg-s-message-group__name") else None
+    #         content = msg.query_selector("p.msg-s-event-listitem__body").inner_text() if msg.query_selector("p.msg-s-event-listitem__body") else None
+    #         timestamp = msg.query_selector("time").inner_text() if msg.query_selector("time") else None
+    #         if sender and content:
+    #             messages.append({"sender": sender, "content": content, "timestamp": timestamp})
+    #     logger.info(f"Fetched {len(messages)} messages.")
+    #     return messages
+
+    # def close(self):
+    #     try:
+    #         self.browser.close()
+    #         self.playwright.stop()
+    #     except Exception:
+    #         pass
+
+    # def _safe_inner_text(self, selector: str):
+    #     el = self.page.query_selector(selector)
+    #     return el.inner_text().strip() if el else ""

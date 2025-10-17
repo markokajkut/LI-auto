@@ -3,39 +3,89 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from redis.asyncio import Redis
 from datetime import datetime, timezone
 from typing import List
-from app import schemas, crud, database
+from app import schemas, crud_async, database
+from app.models import User, OutreachLinkedInProfile
 from app.dependencies import get_current_user, get_redis
-from app.tasks import fetch_profile_task, send_connection_request_task, send_message_task
-from app.services.session_manager import LinkedInSessionManager
+from app.tasks.tasks import fetch_profile_task, send_connection_request_task_old, send_message_task
+from app.services.session_manager_async import LinkedInSessionManager
 from app.errors import LinkedInServiceNotAvailable, LinkedInLoginFailed
 from app.settings import FERNET, logger
 
 router = APIRouter(prefix="/profiles", tags=["profiles"])
 
+async def fetch_target_profiles_info(
+    redis: Redis,
+    user: User,
+    outreach_profile: OutreachLinkedInProfile,
+    target_profile_urls: list[str],
+):
+    """
+    Reusable logic to fetch multiple LinkedIn target profiles.
+    Can be called from both the API endpoint and the campaign runner.
+    """
+
+    rate_limit_key = f"user:{user.id}:profile_fetches:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+    count = await redis.get(rate_limit_key)
+    count = int(count) if count else 0
+    if count + len(target_profile_urls) > 100:
+        raise HTTPException(status_code=429, detail="Daily profile fetch limit exceeded")
+
+    try:
+        service = await LinkedInSessionManager.get_service(
+            outreach_profile.id,
+            outreach_profile.linkedin_email,
+            FERNET.decrypt(outreach_profile.linkedin_password.encode()).decode(),
+        )
+    except LinkedInServiceNotAvailable as e:
+        raise HTTPException(status_code=503, detail=f"LinkedIn service unavailable: {e}")
+    except LinkedInLoginFailed:
+        raise HTTPException(status_code=401, detail="LinkedIn login failed")
+
+    results = []
+    for url in target_profile_urls:
+        try:
+            profile_data = await service.fetch_profile_info(str(url))
+            results.append(profile_data)
+
+            # Queue async background task to save data
+            fetch_profile_task.delay(
+                profile_data,
+                user.id,
+                outreach_profile.id,
+                str(url)
+            )
+
+            await redis.incr(rate_limit_key)
+        except Exception as e:
+            logger.error(f"Failed to fetch profile {url}: {e}")
+    await redis.expire(rate_limit_key, 86400)
+    await service.close()
+    return results
+
 # ------------------------------------
 # Outreach LinkedIn Profiles Endpoints
 # ------------------------------------
-@router.post("/outreach/register", response_model=schemas.OutreachProfileResponse)
+@router.post("/outreach/register", response_model=schemas.OutreachProfileCreateResponse)
 async def register_outreach_profile(
-    request: schemas.OutreachProfileCreate,
+    request: schemas.OutreachProfileCreateRequest,
     user: schemas.UserResponse = Depends(get_current_user),
     db: AsyncSession = Depends(database.get_db)
 ):
     """
     Register a single outreach LinkedIn profile for the user.
     """
-    outreach_profile = await crud.get_outreach_profile_by_url(db, str(request.linkedin_url), user.id)
+    outreach_profile = await crud_async.get_outreach_profile_by_url(db, str(request.linkedin_url), user.id)
     if outreach_profile:
         raise HTTPException(status_code=403, detail="Outreach profile already registered")
     
-    outreach_profile = await crud.create_outreach_profile(
+    outreach_profile = await crud_async.create_outreach_profile(
         db,
         user_id=user.id,
         linkedin_email=request.linkedin_email,
         linkedin_password=request.linkedin_password,
         linkedin_url=str(request.linkedin_url)
     )
-    return outreach_profile
+    return schemas.OutreachProfileCreateResponse.model_validate(outreach_profile)
 
 
 @router.get("/outreach/list", response_model=List[schemas.OutreachProfileListResponse])
@@ -46,7 +96,7 @@ async def list_outreach_profiles(
     """
     List all outreach profiles registered by the user.
     """
-    profiles = await crud.get_outreach_profiles_by_user(db, user.id)
+    profiles = await crud_async.get_outreach_profiles_by_user(db, user.id)
     return profiles
 
 @router.get("/outreach/find-by-email", response_model=schemas.OutreachProfileListResponse)
@@ -58,7 +108,7 @@ async def find_outreach_profile_by_email(
     """
     Find an outreach profile by LinkedIn email for the current user.
     """
-    profile = await crud.get_outreach_profile_by_email(db, linkedin_email, user.id)
+    profile = await crud_async.get_outreach_profile_by_email(db, linkedin_email, user.id)
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
     return profile
@@ -72,19 +122,19 @@ async def find_outreach_profile_by_url(
     """
     Find an outreach profile by LinkedIn URL for the current user.
     """
-    profile = await crud.get_outreach_profile_by_url(db, linkedin_url, user.id)
+    profile = await crud_async.get_outreach_profile_by_url(db, linkedin_url, user.id)
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
     return profile
 
-@router.put("/outreach/update/url/{id}", response_model=schemas.OutreachProfileResponse)
+@router.put("/outreach/update/url/{id}", response_model=schemas.OutreachProfileCreateResponse)
 async def update_outreach_profile_url(
     id: int,
     request: schemas.UpdateLinkedInUrlRequest,
     user: schemas.UserResponse = Depends(get_current_user),
     db: AsyncSession = Depends(database.get_db)
 ):
-    profile = await crud.get_outreach_profile_by_id(db, id)
+    profile = await crud_async.get_outreach_profile_by_id(db, id)
     if not profile:
         raise HTTPException(status_code=404, detail="Outreach profile not found")
     
@@ -97,19 +147,19 @@ async def update_outreach_profile_url(
     if str(profile.linkedin_url) == str(request.new_linkedin_url):
         raise HTTPException(status_code=409, detail="Profile URL already exists")
 
-    profile = await crud.update_outreach_profile_url_only(
+    profile = await crud_async.update_outreach_profile_url_only(
         db, id, str(request.new_linkedin_url)
     )
     return profile
 
-@router.put("/outreach/update/email/{id}", response_model=schemas.OutreachProfileResponse)
+@router.put("/outreach/update/email/{id}", response_model=schemas.OutreachProfileCreateResponse)
 async def update_outreach_profile_email(
     id: int,
     request: schemas.UpdateLinkedInEmailRequest,
     user: schemas.UserResponse = Depends(get_current_user),
     db: AsyncSession = Depends(database.get_db)
 ):
-    profile = await crud.get_outreach_profile_by_id(db, id)
+    profile = await crud_async.get_outreach_profile_by_id(db, id)
     if not profile:
         raise HTTPException(status_code=404, detail="Outreach profile not found")
     
@@ -122,19 +172,19 @@ async def update_outreach_profile_email(
     if profile.linkedin_email != request.old_linkedin_email:
         raise HTTPException(status_code=400, detail="Old email does not match")
 
-    profile = await crud.update_outreach_profile_email_only(
+    profile = await crud_async.update_outreach_profile_email_only(
         db, id, request.new_linkedin_email
     )
     return profile
 
-@router.put("/outreach/update/password/{id}", response_model=schemas.OutreachProfileResponse)
+@router.put("/outreach/update/password/{id}", response_model=schemas.OutreachProfileCreateResponse)
 async def update_outreach_profile_password(
     id: int,
     request: schemas.UpdateLinkedInPasswordRequest,
     user: schemas.UserResponse = Depends(get_current_user),
     db: AsyncSession = Depends(database.get_db)
 ):
-    profile = await crud.get_outreach_profile_by_id(db, id)
+    profile = await crud_async.get_outreach_profile_by_id(db, id)
     if not profile:
         raise HTTPException(status_code=404, detail="Outreach profile not found")
     if profile.user_id != user.id:
@@ -150,7 +200,7 @@ async def update_outreach_profile_password(
         raise HTTPException(status_code=409, detail="Old password does not match")
 
     # store new password encrypted
-    profile = await crud.update_outreach_profile_password_only(
+    profile = await crud_async.update_outreach_profile_password_only(
         db, id, request.new_linkedin_password
     )
     return profile
@@ -159,55 +209,27 @@ async def update_outreach_profile_password(
 # ------------------------------------
 # Target LinkedIn Profiles Endpoints
 # ------------------------------------
-@router.post("/target/fetch-info", response_model=list|dict)
+@router.post("/target/fetch-info", response_model=list | dict)
 async def fetch_info(
     request: schemas.FetchProfilesRequest,
     user: schemas.UserResponse = Depends(get_current_user),
     redis: Redis = Depends(get_redis),
-    db: AsyncSession = Depends(database.get_db)
+    db: AsyncSession = Depends(database.get_db),
 ):
-    """
-    Queue tasks to fetch multiple LinkedIn profiles using an outreach profile.
-    """
-    rate_limit_key = f"user:{user.id}:profile_fetches:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
-    count = await redis.get(rate_limit_key)
-    count = int(count) if count else 0
-    if count + len(request.target_profile_urls) > 100:
-        raise HTTPException(status_code=429, detail="Daily profile fetch limit exceeded")
-    
-    outreach_profile = await crud.get_outreach_profile_by_id(db, request.outreach_profile_id)
+    outreach_profile = await crud_async.get_outreach_profile_by_id(db, request.outreach_profile_id)
     if not outreach_profile:
         raise HTTPException(status_code=404, detail="Outreach profile not found")
     if outreach_profile.user_id != user.id:
         raise HTTPException(status_code=403, detail="Outreach profile owned")
 
-    try:
-        service = await LinkedInSessionManager.get_service(
-            outreach_profile.id,
-            outreach_profile.linkedin_email,
-            FERNET.decrypt(outreach_profile.linkedin_password.encode()).decode(),
-        )
-    except LinkedInServiceNotAvailable:
-        raise HTTPException(status_code=503, detail="LinkedIn service unavailable")
-    except LinkedInLoginFailed:
-        raise HTTPException(status_code=401, detail="LinkedIn login failed")
+    all_profiles_data = await fetch_target_profiles_info(
+        redis=redis,
+        user=user,
+        outreach_profile=outreach_profile,
+        target_profile_urls=request.target_profile_urls,
+    )
 
-    task_ids = []
-    all_profiles_data = []
-    for url in request.target_profile_urls:
-        profile_data = await service.fetch_profile_info(str(url))
-        all_profiles_data.append(profile_data)
-        task = fetch_profile_task.delay(
-            profile_data,
-            user.id,
-            outreach_profile.id,
-            str(url)
-        )
-        task_ids.append(task.id)
-        await redis.incr(rate_limit_key)
-    await redis.expire(rate_limit_key, 86400)
-    await service.close()
-    return all_profiles_data if len(all_profiles_data) > 1 else profile_data
+    return all_profiles_data if len(all_profiles_data) > 1 else all_profiles_data[0]
 
 
 @router.post("/target/connect", response_model=dict)
@@ -226,7 +248,7 @@ async def send_connection_request(
     if count > 50:
         raise HTTPException(status_code=429, detail="Daily connection request limit reached")
     
-    outreach_profile = await crud.get_outreach_profile_by_id(db, request.outreach_profile_id)
+    outreach_profile = await crud_async.get_outreach_profile_by_id(db, request.outreach_profile_id)
     if not outreach_profile:
         raise HTTPException(status_code=404, detail="Outreach profile not found")
     if outreach_profile.user_id != user.id:
@@ -238,12 +260,12 @@ async def send_connection_request(
             outreach_profile.linkedin_email,
             FERNET.decrypt(outreach_profile.linkedin_password.encode()).decode(),
         )
-    except LinkedInServiceNotAvailable:
+    except LinkedInServiceNotAvailable as e:
         # return {
         #         "status": "connection_request_failed",
         #         "reason": "LinkedIn service unavailable."
         # }
-        raise HTTPException(status_code=503, detail="LinkedIn service unavailable")
+        raise HTTPException(status_code=503, detail=f"LinkedIn service unavailable: {e}")
     except LinkedInLoginFailed:
         # return {
         #         "status": "connection_request_failed",
@@ -251,7 +273,7 @@ async def send_connection_request(
         # }
         raise HTTPException(status_code=401, detail="LinkedIn login failed")
 
-    target_profile = await crud.get_target_profile_by_url(db, str(request.target_profile_url))
+    target_profile = await crud_async.get_target_profile_by_url(db, str(request.target_profile_url))
     if not target_profile:
         logger.info("Target profile not found in DB, fetching new data...")
         profile_data = await service.fetch_profile_info(str(request.target_profile_url))
@@ -280,7 +302,7 @@ async def send_connection_request(
         
         success = await service.send_connection_request(str(request.target_profile_url), request.message)
 
-        send_connection_request_task.delay(
+        send_connection_request_task_old.delay(
             user.id,
             success,
             outreach_profile.id,
@@ -303,7 +325,7 @@ async def send_connection_request(
         if not target_profile.connected or not target_profile.connection_pending:
             success = await service.send_connection_request(str(request.target_profile_url), request.message)
 
-            send_connection_request_task.delay(
+            send_connection_request_task_old.delay(
                 user.id,
                 success,
                 outreach_profile.id,
@@ -356,7 +378,7 @@ async def send_message(
     if count >= 50:
         raise HTTPException(status_code=429, detail="Daily message limit reached")
     
-    outreach_profile = await crud.get_outreach_profile_by_id(db, request.outreach_profile_id)
+    outreach_profile = await crud_async.get_outreach_profile_by_id(db, request.outreach_profile_id)
     if not outreach_profile:
         raise HTTPException(status_code=404, detail="Outreach profile not found")
     if outreach_profile.user_id != user.id:
@@ -368,12 +390,12 @@ async def send_message(
             outreach_profile.linkedin_email,
             FERNET.decrypt(outreach_profile.linkedin_password.encode()).decode(),
         )
-    except LinkedInServiceNotAvailable:
-        raise HTTPException(status_code=503, detail="LinkedIn service unavailable")
+    except LinkedInServiceNotAvailable as e:
+        raise HTTPException(status_code=503, detail=f"LinkedIn service unavailable: {e}")
     except LinkedInLoginFailed:
         raise HTTPException(status_code=401, detail="LinkedIn login failed")
     
-    target_profile = await crud.get_target_profile_by_url(db, str(request.target_profile_url))
+    target_profile = await crud_async.get_target_profile_by_url(db, str(request.target_profile_url))
     if not target_profile:
         logger.info(f"Target profile {str(request.target_profile_url)} not found in DB, fetching new data...")
         profile_data = await service.fetch_profile_info(str(request.target_profile_url))
@@ -467,7 +489,7 @@ async def list_target_profiles(
     """
     List all target profiles for the user.
     """
-    profiles = await crud.get_target_profiles_by_user(db, user.id)
+    profiles = await crud_async.get_target_profiles_by_user(db, user.id)
     return profiles
 
 @router.get("/target/find-by-url", response_model=schemas.TargetProfileResponse)
@@ -479,7 +501,7 @@ async def find_outreach_profile_by_url(
     """
     Find a target profile by LinkedIn URL for the current user.
     """
-    profile = await crud.get_outreach_profile_by_url(db, linkedin_url, user.id)
+    profile = await crud_async.get_outreach_profile_by_url(db, linkedin_url, user.id)
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
     return profile
