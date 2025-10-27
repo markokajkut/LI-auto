@@ -122,7 +122,7 @@ class LinkedInSessionManager:
         # Create new service and login
         try:
             service = LinkedInService(email, password, cookies=cookies, user_agent=ua)
-            service.start()
+            # service.start()
         except Exception as e:
             raise LinkedInServiceNotAvailable(f"Failed to initialize LinkedIn service: {e}")
         

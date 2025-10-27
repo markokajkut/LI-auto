@@ -21,7 +21,7 @@ from app.crud_sync import (
 )
 from app.database import SyncSessionLocal
 from app.settings import logger, CELERY_WORKER_CHECK_INTERVAL, FERNET
-from app.services.session_manager_sync import LinkedInSessionManager
+from app.services.session_manager_service import LinkedInSessionManager
 
 
 @celery_app.task(name="app.tasks.campaign_tasks.run_campaign", bind=True)
@@ -60,7 +60,7 @@ def run_campaign_for_one_target(
     celery_task_id = self.request.id
     logger.info(f"{celery_task_id}: Running campaign for target {profile_url}...")
     
-    # # Get user_id and target_profile_id
+    # Get user_id and target_profile_id
     with SyncSessionLocal() as db:
         user_id = get_user_id_by_outreach_profile(db, outreach_profile_id)
         if not user_id:

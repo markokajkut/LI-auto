@@ -1,19 +1,19 @@
 services:
-  # app:
-  #   build:
-  #     context: .
-  #     dockerfile: Dockerfile
-  #   container_name: linkedin_app
-  #   ports:
-  #     - "8000:8000"
-  #   volumes:
-  #     - ./app:/app
-  #   environment:
-  #     - PYTHONPATH=/app
-  #   depends_on:
-  #     - postgres
-  #     - redis
-  #   restart: unless-stopped
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: linkedin_app
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./app:/app
+    environment:
+      - PYTHONPATH=/app
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
 
   web:
     build:

@@ -22,8 +22,8 @@ from app.crud_sync import (
 )
 from app.database import SyncSessionLocal
 from app.settings import logger, CELERY_WORKER_CHECK_INTERVAL, FERNET
-from app.services.session_manager_sync import LinkedInSessionManager
-from app.services.linkedin_sync import LinkedInService
+# from app.services.session_manager_sync import LinkedInSessionManager
+# from app.services.linkedin_service_client import LinkedInService
 from app.errors import LinkedInServiceNotAvailable, LinkedInLoginFailed, DecryptionError
 
 

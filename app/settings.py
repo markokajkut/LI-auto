@@ -41,4 +41,10 @@ PASSWORD_RESET_TOKEN_EXPIRE_MINUTES = 30
 TWO_CAPTCHA_API_KEY = os.getenv("2CAPTCHA_API_KEY")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
-CELERY_WORKER_CHECK_INTERVAL = 300
+# Celery settings
+CELERY_WORKER_CHECK_INTERVAL = 300  # 5 minutes in seconds
+
+# n8n webhook integration
+N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL")  # Optional: for autonomous chat continuation
+
+LINKEDIN_SERVICE_URL = os.getenv("LINKEDIN_SERVICE_URL", "http://localhost:5001")

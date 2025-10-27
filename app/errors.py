@@ -15,3 +15,6 @@ class LinkedInLoginFailed(Exception):
 
 class LinkedInConnectionRequestFailed(Exception):
     pass
+
+class LinkedInSessionNotFound(Exception):
+    pass

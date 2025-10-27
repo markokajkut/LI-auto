@@ -1,4 +1,25 @@
 services:
+  linkedin-service:
+    build:
+      context: ./linkedin-service
+      dockerfile: Dockerfile.dev
+    container_name: linkedin-service
+    environment:
+      - LINKEDIN_SERVICE_PORT=${LINKEDIN_SERVICE_PORT}
+      - MAIN_BACKEND_URL=http://localhost:8000
+    ports:
+      - "5001:5001"
+    volumes:
+      - ./linkedin-service:/app
+    restart: always
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
   web:
     build:
       context: .
@@ -15,7 +36,7 @@ services:
     networks:
       - backend
     ports:
-      - "8088:8000"
+      - "8000:8000"
 
   postgres:
     image: postgres:16
@@ -25,7 +46,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql/data
     ports:
       - "5435:5432"
     healthcheck:
@@ -43,8 +64,8 @@ services:
     command: redis-server --requirepass ${REDIS_PASSWORD}
     ports:
       - "6380:6379"
-    # volumes:
-    #   - redis_data:/data
+    volumes:
+      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "-a ${REDIS_PASSWORD}", "ping"]
       interval: 10s
@@ -68,6 +89,23 @@ services:
     networks:
       - backend
 
+  celery-beat:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    container_name: celery-beat
+    command: celery -A app.celery_app beat --loglevel=INFO
+    depends_on:
+      - redis
+      - postgres
+      - celery
+    env_file:
+      - .env
+    volumes:
+      - celery-beat-data:/tmp
+    networks:
+      - backend
+
   flower:
     build:
       context: .
@@ -85,7 +123,9 @@ services:
       - backend
 
 volumes:
-  postgres_data:
+  postgres-data:
+  celery-beat-data:
+  redis-data:
 
 networks:
   backend:

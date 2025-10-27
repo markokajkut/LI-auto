@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict
 from datetime import datetime, timezone
+from app.celery_app import celery_app
 from app import models
 from app.utils import extract_template_variables, normalize_timedelta_to_standard_format
 from app.errors import ProfileNotFoundError
@@ -184,6 +185,58 @@ def create_chat_history(
 # --------------------------
 # Campaign Tracking (Sync - for Celery tasks)
 # --------------------------
+def create_campaign_history(
+    db: Session,
+    user_id: int,
+    campaign_runtime_id: uuid.UUID,
+    outreach_profile_id: int,
+    target_profile_id: int,
+    campaign_template_id: int,
+    number_of_steps: int,
+    status: str = "active"
+) -> models.CampaignHistory:
+    campaign_history = models.CampaignHistory(
+        user_id=user_id,
+        runtime_id=campaign_runtime_id,
+        outreach_profile_id=outreach_profile_id,
+        target_profile_id=target_profile_id,
+        campaign_template_id=campaign_template_id,
+        number_of_steps=number_of_steps,
+        status=status
+    )
+    db.add(campaign_history)
+    db.commit()
+    db.refresh(campaign_history)
+    return campaign_history
+
+def get_campaign_history_by_id(db: Session, campaign_history_id: int) -> Optional[models.CampaignHistory]:
+    """Get campaign history by ID."""
+    return db.query(models.CampaignHistory).filter(
+        models.CampaignHistory.id == campaign_history_id
+    ).first()
+
+def create_campaign_step_history(
+    db: Session,
+    campaign_history_id: int,
+    campaign_runtime_id: uuid.UUID,
+    step_number: int,
+    action: str,
+    status: str,
+    details: Optional[Dict] = None
+) -> models.CampaignStepHistory:
+
+    campaign_step_history = models.CampaignStepHistory(
+        campaign_history_id=campaign_history_id,
+        campaign_runtime_id=campaign_runtime_id,
+        step_number=step_number,
+        action=action,
+        status=status,
+        details=details
+    )
+    db.add(campaign_step_history)
+    db.commit()
+    db.refresh(campaign_step_history)
+    return campaign_step_history
 
 def get_campaign_history_by_runtime_id(db: Session, runtime_id: uuid.UUID) -> Optional[models.CampaignHistory]:
     """
@@ -399,3 +452,104 @@ def pause_all_campaigns_for_target(
     db.commit()
     logger.info(f"Paused {len(active_campaigns)} campaigns for target {target_profile_id}")
     return active_campaigns
+
+
+# --------------------------
+# Scheduled Campaign Tasks
+# --------------------------
+
+def create_scheduled_campaign_task(
+    db: Session,
+    target_profile_id: int,
+    step_number: int,
+    celery_task_id: str,
+    task_name: str,
+    scheduled_at: datetime,
+    campaign_history_id: Optional[int] = None,
+    campaign_step_history_id: Optional[int] = None,
+    details: Optional[Dict] = None
+) -> models.ScheduledCampaignTask:
+    """
+    Create a record of a scheduled Celery task for campaign step.
+    """
+    scheduled_task = models.ScheduledCampaignTask(
+        campaign_history_id=campaign_history_id,
+        campaign_step_history_id=campaign_step_history_id,
+        target_profile_id=target_profile_id,
+        step_number=step_number,
+        celery_task_id=celery_task_id,
+        task_name=task_name,
+        scheduled_at=scheduled_at,
+        status="scheduled",
+        details=details or {}
+    )
+    db.add(scheduled_task)
+    db.commit()
+    db.refresh(scheduled_task)
+    logger.info(f"Scheduled task {celery_task_id} for step {step_number} at {scheduled_at}")
+    return scheduled_task
+
+
+def get_scheduled_tasks_for_campaign(
+    db: Session,
+    campaign_history_id: int
+) -> List[models.ScheduledCampaignTask]:
+    """
+    Get all scheduled tasks for a campaign.
+    """
+    return db.query(models.ScheduledCampaignTask).filter(
+        models.ScheduledCampaignTask.campaign_history_id == campaign_history_id
+    ).all()
+
+
+def update_scheduled_task_status(
+    db: Session,
+    celery_task_id: str,
+    status: str,
+    executed_at: Optional[datetime] = None
+) -> Optional[models.ScheduledCampaignTask]:
+    """
+    Update the status of a scheduled task.
+    """
+    scheduled_task = db.query(models.ScheduledCampaignTask).filter(
+        models.ScheduledCampaignTask.celery_task_id == celery_task_id
+    ).first()
+    
+    if not scheduled_task:
+        return None
+    
+    scheduled_task.status = status
+    if executed_at:
+        scheduled_task.executed_at = executed_at
+    
+    db.commit()
+    db.refresh(scheduled_task)
+    return scheduled_task
+
+
+def cancel_scheduled_tasks_for_campaign(
+    db: Session,
+    campaign_history_id: int
+) -> int:
+    """
+    Cancel all pending scheduled tasks for a campaign.
+    Returns number of tasks cancelled.
+    """
+    scheduled_tasks = db.query(models.ScheduledCampaignTask).filter(
+        models.ScheduledCampaignTask.campaign_history_id == campaign_history_id,
+        models.ScheduledCampaignTask.status == "scheduled"
+    ).all()
+    
+    cancelled_count = 0
+    for task in scheduled_tasks:
+        try:
+            # Revoke the Celery task
+            celery_app.control.revoke(task.celery_task_id, terminate=True)
+            task.status = "cancelled"
+            cancelled_count += 1
+        except Exception as e:
+            logger.error(f"Failed to cancel task {task.celery_task_id}: {e}")
+    
+    db.commit()
+    logger.info(f"Cancelled {cancelled_count} scheduled tasks for campaign {campaign_history_id}")
+    return cancelled_count

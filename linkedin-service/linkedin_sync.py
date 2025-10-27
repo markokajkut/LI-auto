@@ -1,17 +1,24 @@
-import time
 import os
+
+# MUST be set before importing Playwright
+os.environ["PLAYWRIGHT_PYTHON_SYNC_IN_ASYNC"] = "1"
+
+import time
 import json
 import random
 from playwright.sync_api import sync_playwright, Playwright, BrowserContext, Page
 from fake_useragent import UserAgent
 from typing import Any, Optional
 from datetime import datetime, timedelta    
+from logger import logger
 
-from app.settings import FERNET, logger, COOKIES_EXPIRATION_TIME
-from app.redis import get_redis_sync
-from app.services.proxy import Proxy  # if used
-from app.database import SyncSessionLocal
-from app.crud_sync import get_linkedin_session, save_linkedin_session
+# from app.settings import FERNET, logger, COOKIES_EXPIRATION_TIME
+# from app.redis import get_redis_sync
+# from app.services.proxy import Proxy  # if used
+# from app.database import SyncSessionLocal
+# from app.crud_sync import get_linkedin_session, save_linkedin_session
+# import asyncio
+
 
 class LinkedInService:
     def __init__(self, email: str, password: str, cookies=None, user_agent=None):
@@ -42,6 +49,7 @@ class LinkedInService:
         try:
             if self.is_alive():  # and self.browser.is_connected():
                 self.browser.close()
+                self.playwright.stop()
                 return True
             return False
         except Exception:
@@ -54,22 +62,14 @@ class LinkedInService:
     ):
         """Start Playwright and launch browser, keep it persistent."""
 
+        # try:
+        #     asyncio.get_running_loop().close()
+        #     logger.info("Running loop closed")
+        # except RuntimeError:
+        #     pass
+
+        # with sync_playwright() as playwright:
         self.playwright = sync_playwright().start()
-
-        # Initialize Redis
-        # self.redis_client = get_redis_sync()
-
-        # # Use user agent stored in Redis
-        # user_agent_key = f"user_agent:{self.email}"
-        # user_agent_data = self.redis_client.get(user_agent_key)
-        # if user_agent_data:
-        #     user_agent = json.loads(user_agent_data).get("user_agent")
-        # if not self.user_agent:
-        #     ua = UserAgent()
-        #     self.user_agent = ua.random
-        #     # Retry until we get a desktop user agent
-        #     while any(x in self.user_agent.lower() for x in ["mobile", "iphone", "ipad", "android"]):
-        #         self.user_agent = ua.random
 
         # Configure browser context
         browser_context_options = {
@@ -92,19 +92,12 @@ class LinkedInService:
             Object.defineProperty(navigator, 'mozGetUserMedia', {value: undefined});
         """
 
-        # cookies = None
-        # # Load cookies from Redis
-        # cookies_key = f"cookies:{self.email}"
-        # cookies_data = self.redis_client.get(cookies_key)
-        # if cookies_data:
-        #     cookies = json.loads(FERNET.decrypt(cookies_data).decode())
-
         logger.info("Starting session without proxy...")
-        self.browser = self.playwright.chromium.launch(headless=False, slow_mo=100)  # FOR LOCAL DEVELOPMENT
-        # self.browser = self.playwright.chromium.launch(
-        #     headless=True, 
-        #     args=["--no-sandbox", "--disable-setuid-sandbox"]
-        # )
+        #  self.browser = self.playwright.chromium.launch(headless=False, slow_mo=100)  # FOR LOCAL DEVELOPMENT
+        self.browser = self.playwright.chromium.launch(
+            headless=True, 
+            args=["--no-sandbox", "--disable-setuid-sandbox"]
+        )
         self.browser_context = self.browser.new_context(**browser_context_options)
         
         # restore cookies if available (after browser_context is created)
@@ -113,8 +106,7 @@ class LinkedInService:
                 self.browser_context.add_cookies(self.cookies)
             except Exception as e:
                 logger.warning(f"Failed to restore cookies for {self.email}: {e}")
-        # if self.cookies:
-        #     self.browser_context.add_cookies(self.cookies)
+
         self.browser_context.add_init_script(bot_stealth_js_script)
         self.page = self.browser_context.new_page()
 
@@ -153,8 +145,6 @@ class LinkedInService:
         #     self.browser.close()
         
 
-        # self.redis_client.close()
-
     def test_proxy(self, page, proxy, timeout=15000):
         """Test if a proxy is working by navigating to a test site."""
         logger.info(f"Testing proxy: {proxy['server']}")
@@ -172,50 +162,20 @@ class LinkedInService:
                 logger.warning(f"Proxy test failed for {proxy['server']}: {e}")
             return False
 
-
-    # def get_session_data(self, outreach_profile_id: int) -> tuple:
-    #     cookies_key = f"cookies:{self.email}"
-    #     user_agent_key = f"user_agent:{self.email}"
-
-    #     cookies = self.redis_client.get(cookies_key)
-    #     user_agent = self.redis_client.get(user_agent_key)
-
-    #     if cookies and user_agent:
-    #         return (
-    #             json.loads(FERNET.decrypt(cookies).decode()),
-    #             json.loads(user_agent).get("user_agent")
-    #         )
-
-    #     # Redis miss → check DB
-    #     with SyncSessionLocal() as db:  # replace AsyncSessionLocal with SessionLocal for sync
-    #         session = get_linkedin_session_sync(db, outreach_profile_id)
-    #     if session and session.cookies and session.user_agent:
-    #         cookies = json.loads(FERNET.decrypt(session.cookies.encode()).decode())
-    #         user_agent = session.user_agent
-
-    #         # repopulate Redis for faster next login
-    #         self.redis_client.setex(cookies_key, COOKIES_EXPIRATION_TIME, session.cookies.encode())
-    #         self.redis_client.setex(user_agent_key, COOKIES_EXPIRATION_TIME, json.dumps({"user_agent": user_agent}))
-    #         return cookies, user_agent
-
-    #     return None, None
     
     def login(self, outreach_profile_id: int) -> bool:
         """Login to LinkedIn with optional proxy rotation."""
         if not self.is_alive():
-            logger.info("Not alive")
+            logger.info("Attempting to start browser...")
+        # self.close()
+        # logger.info("Closed browser")
             self.start()  # make sure browser/page exists
 
-        # cookies_key = f"cookies:{self.email}"
-        # user_agent_key = f"user_agent:{self.email}"
-
-        # # --- Step 1: Try to restore session from Redis/DB ---
-        # cookies, user_agent = self.get_session_data(outreach_profile_id)
         if self.cookies and self.user_agent:
             logger.info(f"Found stored session for {self.email}, trying to restore...")
             # Set user agent
             self.browser_context = self.browser.new_context(user_agent=self.user_agent)
-            self.page = self.browser_context.new_page()
+            # self.page = self.browser_context.new_page()
 
             # Set cookies
             self.browser_context.add_cookies(self.cookies)
@@ -267,30 +227,6 @@ class LinkedInService:
             return True
         elif self.page.is_visible('img[alt*="Photo of"]'):
             return True
-
-        # if logged_in:
-        #     logger.info("Login successful!")
-
-        #     # --- Step 4: Store cookies and user agent ---
-        #     cookies = self.browser_context.cookies()
-        #     encrypted_cookies = FERNET.encrypt(json.dumps(cookies).encode())
-        #     user_agent = self.page.evaluate("navigator.userAgent")
-        #     user_agent_dict = {"user_agent": user_agent}
-
-        #     # Save to Redis
-        #     self.redis_client.setex(cookies_key, COOKIES_EXPIRATION_TIME, encrypted_cookies)
-        #     self.redis_client.setex(user_agent_key, COOKIES_EXPIRATION_TIME, json.dumps(user_agent_dict))
-        #     logger.info(f"Stored session in Redis for {self.email}")
-
-        #     with SyncSessionLocal() as db:
-        #         save_linkedin_session_sync(
-        #             db=db,
-        #             outreach_profile_id=outreach_profile_id,
-        #             cookies=json.dumps(cookies),
-        #             user_agent=user_agent,
-        #         )
-        #         logger.info(f"Stored session in DB for {self.email}")
-        #     return True
 
         # --- Step 5: Handle 2FA / checkpoint ---
         elif self.page.is_visible('input[name="pin"]') or "checkpoint" in self.page.url:
@@ -790,10 +726,39 @@ class LinkedInService:
             logger.error(f"Error messaging {profile_url}: {e}")
             return False
         
+    def _normalize_date_string(self, value: str) -> str:
+        """
+        Convert relative dates (TODAY, MONDAY, etc.) to absolute dates.
+        """
+        value = value.strip().upper()
+        today = datetime.today()
+        
+        # Handle TODAY
+        if value == "TODAY":
+            return today.strftime("%b %d, %Y").upper()
+        
+        # Handle weekday names
+        weekdays = ["MONDAY", "TUESDAY", "WEDNESDAY", 
+                    "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]
+        if value in weekdays:
+            target_weekday = weekdays.index(value)
+            today_weekday = today.weekday()
+            days_diff = (today_weekday - target_weekday) % 7
+            if days_diff == 0:
+                days_diff = 7  # Last week, not today
+            target_date = today - timedelta(days=days_diff)
+            return target_date.strftime("%b %d, %Y").upper()
+        
+        # Already in correct format or unknown format
+        return value
+
     def get_all_messages_from_chat(self, profile_url: str) -> list[dict[str, Any]] | bool:
         """
         Get all messages from one chat
         """
+        def unique_non_none(seq):
+            seen = set()
+            return [x for x in seq if x is not None and not (x in seen or seen.add(x))]
         try:
             logger.info(f"Fetching all messages from chat with {profile_url}...")
             msg_interface_opened = self.open_messaging_interface(profile_url)
@@ -824,35 +789,62 @@ class LinkedInService:
             if count == 0:
                 logger.info("No messages found in the chat")
                 return []
-            all_messages = []
 
+            all_messages = []
+            all_urls = []
             for i in range(count):
                 item = messages.nth(i)
                 try:
                     date_item = item.locator("time.msg-s-message-list__time-heading")
                     if date_item.count() == 0:
-                        date_text = all_messages[i-1]["date"] if i > 0 else None
+                        date_text = all_messages[i-1]["date"] if i > 0 and len(all_messages) > 0 else None
                     else:
-                        date_text = date_item.first.inner_text()
+                        date_text = date_item.first.inner_text().strip()
+                        # Normalize relative dates (TODAY, MONDAY, etc.)
+                        date_text = self._normalize_date_string(date_text)
+                        # Add year if missing
                         if len(date_text.split(",")) == 1:
                             date_text = date_text + ", " + str(datetime.now().year)
 
-                    msg_item = item.locator("div.msg-s-event-listitem").first
-                    msg_metadata = msg_item.locator("div.msg-s-message-group__meta").first
+                    msg_item = item.locator("div.msg-s-event-listitem")
+                    if msg_item.count() == 0:
+                        logger.warning(f"No event listitem found for message {i}, skipping")
+                        continue
 
-                    sender = msg_metadata.locator("a")
+                    a_tag = msg_item.first.locator("a")
+                    if a_tag.count() == 0:
+                        logger.warning(f"No a tag found for message {i}, skipping")
+                        # continue
+                    
+                    href = a_tag.first.get_attribute("href")
+                    if href is None:
+                        logger.warning(f"No href found for message {i}, skipping")
+                        # continue
+
+                    all_urls.append(href.strip())
+                    msg_metadata = msg_item.first.locator("div.msg-s-message-group__meta")
+                    if msg_metadata.count() == 0:
+                        logger.warning(f"No metadata found for message {i}, skipping")
+                        continue
+
+                    sender = msg_metadata.first.locator("a")
                     if sender.count() == 0:
-                        sender = all_messages[i-1]["sender"] if i > 0 else None
+                        sender = all_messages[i-1]["sender"] if i > 0 and len(all_messages) > 0 else None
                     else:
                         sender = sender.first.inner_text()
 
-                    time_element = msg_metadata.locator("time")
+                    time_element = msg_metadata.first.locator("time")
                     if time_element.count() == 0:
-                        time = all_messages[i-1]["time"] if i > 0 else None
+                        time = all_messages[i-1]["time"] if i > 0 and len(all_messages) > 0 else None
                     else:
-                        time = time_element.inner_text()
+                        time = time_element.first.inner_text().strip()
 
-                    msg_content = msg_item.locator("div.msg-s-event__content")
+                    # Skip if we don't have required fields
+                    if not date_text or not time:
+                        logger.warning(f"Missing date or time for message {i}, skipping")
+                        continue
+
+                    msg_content = msg_item.first.locator("div.msg-s-event__content")
                     if msg_content.count() == 0:
                         content = None
                     else:
@@ -865,7 +857,7 @@ class LinkedInService:
                         else:
                             msg_body = msg_content.first.locator("p.msg-s-event-listitem__body")
                             if msg_body.count() == 0:
-                                content_elem = msg_item.locator("div.msg-s-event__content")
+                                content_elem = msg_item.first.locator("div.msg-s-event__content")
                                 if content_elem.count() == 0:
                                     content = None
                                 else:
@@ -873,23 +865,56 @@ class LinkedInService:
                             else:
                                 content = msg_body.first.inner_text()
 
-                    dt_string = f"{date_text} {time}"
-                    timestamp = datetime.strptime(dt_string, "%b %d, %Y %I:%M %p")
-
+                    # Parse timestamp with better error handling
+                    try:
+                        dt_string = f"{date_text} {time}"
+                        timestamp = datetime.strptime(dt_string, "%b %d, %Y %I:%M %p")
+                    except ValueError as ve:
+                        # Try uppercase format
+                        try:
+                            timestamp = datetime.strptime(dt_string.upper(), "%b %d, %Y %I:%M %p".upper())
+                        except ValueError:
+                            logger.warning(f"Could not parse timestamp '{dt_string}' for message {i}, skipping")
+                            continue
+                                        
                     all_messages.append({
-                        "sender": sender.strip() if sender else None,
+                        # "sender": sender.strip() if sender else None,
+                        "sender_link": href.strip() if href else None,
                         "timestamp": timestamp if timestamp else None,
                         "date": date_text.strip() if date_text else None,
                         "time": time.strip() if time else None,
                         "content": content.strip() if content else None
-                    })
+                    })  
+
                 except Exception as e:
                     logger.warning(f"Error extracting a message item: {e}")
                     continue
 
+            encoded_to_real = {}
+            sent_received = {}
+            all_urls = unique_non_none(all_urls)
+            for url in all_urls:
+                self.goto_profile(url)
+                self.human_delay()
+                real_url = self.page.url
+                encoded_to_real[url] = real_url
+                if real_url == profile_url:
+                    sent_received[real_url] = "received"
+                else:
+                    sent_received[real_url] = "sent"
+
             for message in all_messages:
+                message["sender_link"] = encoded_to_real[
+                    message["sender_link"]] if message["sender_link"] else None
+                message["type"] = sent_received[
+                    message["sender_link"]] if message["sender_link"] else None
+                
+                # Drop unnecessary fields
+                # message.pop("sender", None)
+                message.pop("sender_link", None)
                 message.pop("date", None)
                 message.pop("time", None)
+
             return all_messages
 
         except Exception as e:

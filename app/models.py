@@ -197,12 +197,16 @@ class ChatHistory(Base):
     __tablename__ = "chat_history"
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    # user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     outreach_profile_id = Column(Integer, ForeignKey("outreach_profiles.id"), nullable=False)
     target_profile_id = Column(Integer, ForeignKey("target_profiles.id"), nullable=False)
     message_role = Column(String, nullable=False)
     content = Column(String, nullable=False)
-    created_at = Column(
+    message_sent_at = Column(
+        TIMESTAMP(timezone=True),
+        nullable=True
+    )
+    record_created_at = Column(
         TIMESTAMP(timezone=True),
         default=lambda: datetime.now(timezone.utc)
     )
@@ -285,7 +289,7 @@ class CampaignHistory(Base):
     __tablename__ = "campaign_history"
 
     id = Column(Integer, primary_key=True, index=True)
-    runtime_id = Column(UUID(as_uuid=True), unique=True, default=uuid.uuid4, nullable=False)
+    runtime_id = Column(UUID(as_uuid=True), default=uuid.uuid4, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     outreach_profile_id = Column(Integer, ForeignKey("outreach_profiles.id"), nullable=False)
     target_profile_id = Column(Integer, ForeignKey("target_profiles.id"), nullable=False)
@@ -317,10 +321,10 @@ class CampaignStepHistory(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     campaign_history_id = Column(Integer, ForeignKey("campaign_history.id"), nullable=False)
-    campaign_runtime_id = Column(UUID(as_uuid=True), ForeignKey("campaign_history.runtime_id"), nullable=False)
+    campaign_runtime_id = Column(UUID(as_uuid=True), nullable=False)
     step_number = Column(Integer, nullable=False)
     action = Column(String, nullable=False)
-    status = Column(String, nullable=False)  # pending, completed, failed
+    status = Column(String, nullable=False)  # completed, failed, ignored
     started_at = Column(
         TIMESTAMP(timezone=True),
         default=lambda: datetime.now(timezone.utc)
@@ -333,3 +337,29 @@ class CampaignStepHistory(Base):
     details = Column(JSON, nullable=True)
 
     campaign_history = relationship("CampaignHistory", back_populates="campaign_step_histories", foreign_keys=[campaign_history_id]) # one campaign history record-many step history records
+
+
+class ScheduledCampaignTask(Base):
+    """
+    Tracks dynamically scheduled Celery tasks for campaign steps.
+    Used to manage and cancel scheduled campaign actions.
+    """
+    __tablename__ = "scheduled_campaign_tasks"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    campaign_history_id = Column(Integer, ForeignKey("campaign_history.id"), nullable=True)  # Nullable: set after campaign_history created
+    campaign_step_history_id = Column(Integer, ForeignKey("campaign_step_history.id"), nullable=True)
+    target_profile_id = Column(Integer, ForeignKey("target_profiles.id"), nullable=False)
+    step_number = Column(Integer, nullable=False)
+    celery_task_id = Column(String, unique=True, nullable=False, index=True)  # UUID from Celery
+    task_name = Column(String, nullable=False)  # e.g., 'execute_campaign_step'
+    scheduled_at = Column(TIMESTAMP(timezone=True), nullable=False)  # When to execute
+    status = Column(String, nullable=False, default="scheduled")  # scheduled, executed, cancelled, failed
+    created_at = Column(
+        TIMESTAMP(timezone=True),
+        default=lambda: datetime.now(timezone.utc)
+    )
+    executed_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    details = Column(JSON, nullable=True)  # Store task arguments
+    
+    # No relationships needed - lightweight tracking table

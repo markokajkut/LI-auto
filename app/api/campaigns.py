@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import Set
 from app.database import get_db
-from app.tasks.campaign_tasks import run_campaign_task
+from app.tasks.campaign_scheduler import run_campaign_with_scheduling
 from app.crud_async import (
     get_outreach_profile_by_id, get_template_by_id, get_step_templates_by_id, 
     create_campaign_template_record, get_campaign_history_by_id, get_campaign_steps_history_by_history_id,
@@ -136,7 +136,7 @@ async def run_campaign(
         for step in step_templates
     ]
 
-    run_campaign_task.delay(
+    run_campaign_with_scheduling.delay(
         payload_dict,
         step_templates_list
     )
