@@ -115,6 +115,7 @@ class LinkedInSessionManager:
             LinkedInServiceNotAvailable: If service cannot be created
         """
         try:
+            session_key = None
             # Check if we already have a session for this profile
             if outreach_profile_id in self._sessions:
                 session_key = self._sessions[outreach_profile_id]
@@ -140,6 +141,7 @@ class LinkedInSessionManager:
                 if not cookies and not user_agent:
                     raise LinkedInServiceNotAvailable(f"No session data found for {email}, and could not generate new one")
                 
+                logger.info("CREATING NEW SESSION.......")
                 # Create session in microservice
                 result = self.microservice_client.create_session(
                     email=email,
@@ -154,11 +156,18 @@ class LinkedInSessionManager:
                 
                 session_key = result["session_key"]
                 self._sessions[outreach_profile_id] = session_key
-                
+
                 logger.info(f"Created new session {session_key} for profile {outreach_profile_id}")
                 
-                return LinkedInMicroserviceService(self.microservice_client, session_key, outreach_profile_id)
-                
+                login_result = self.microservice_client.login_session(session_key)
+                if login_result.get("status") == "success":
+                    logger.info(f"Login successful for session {session_key}")
+                    service = LinkedInMicroserviceService(self.microservice_client, session_key, outreach_profile_id)
+                    service._logged_in = True
+                    return service
+                else:
+                    logger.error(f"Login failed for session {session_key}: {result.get('error')}")
+                    raise LinkedInServiceNotAvailable(f"Failed to login to session {session_key}: {login_result.get('error', 'Unknown error')}")
         except Exception as e:
             logger.error(f"Error getting service for profile {outreach_profile_id}: {e}")
             raise LinkedInServiceNotAvailable(f"Failed to get LinkedIn service: {e}")
@@ -240,7 +249,7 @@ class LinkedInMicroserviceService:
         self.outreach_profile_id = outreach_profile_id
         self._logged_in = False
     
-    def start(self) -> bool:
+    def login(self) -> bool:
         """
         Start the LinkedIn session (login).
         

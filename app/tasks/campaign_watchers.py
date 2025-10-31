@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from sqlalchemy import and_
 from typing import Optional, Dict, List
 
+from app.utils.locks import profile_lock
 from app.celery_app import celery_app
 from app.database import SyncSessionLocal
 from app import models
@@ -130,13 +131,15 @@ def connection_watcher(
     # Step 2: Not connected in DB - fetch fresh data from LinkedIn
     logger.info(f"{celery_task_id}: Not connected in DB, fetching from LinkedIn...")
     
+    
     try:
-        session_manager = LinkedInSessionManager()
-        linkedin_service = session_manager.get_service(outreach_profile_id)
-        
-        # Fetch profile info
-        profile_data = linkedin_service.fetch_profile_info(target_url)
-        session_manager.close_service(outreach_profile_id)
+        with profile_lock(outreach_profile_id):
+            session_manager = LinkedInSessionManager()
+            linkedin_service = session_manager.get_service(outreach_profile_id)
+            
+            # Fetch profile info
+            profile_data = linkedin_service.fetch_profile_info(target_url)
+            session_manager.close_service(outreach_profile_id)
         
         if not profile_data:
             logger.warning(f"{celery_task_id}: Could not fetch profile data for {target_url}")
@@ -307,13 +310,14 @@ def incoming_message_watcher(
                 return {"status": "timeout", "elapsed_seconds": elapsed_time}
     
     try:
-        # Fetch all messages from chat
-        session_manager = LinkedInSessionManager()
-        linkedin_service = session_manager.get_service(outreach_profile_id)
-        
-        logger.info(f"{celery_task_id}: Fetching messages from {target_url}...")
-        all_messages = linkedin_service.get_all_messages_from_chat(target_url)
-        session_manager.close_service(outreach_profile_id)
+        with profile_lock(outreach_profile_id):
+            # Fetch all messages from chat
+            session_manager = LinkedInSessionManager()
+            linkedin_service = session_manager.get_service(outreach_profile_id)
+            
+            logger.info(f"{celery_task_id}: Fetching messages from {target_url}...")
+            all_messages = linkedin_service.get_all_messages_from_chat(target_url)
+            session_manager.close_service(outreach_profile_id)
         
         if not all_messages or all_messages is False:
             logger.warning(f"{celery_task_id}: Could not fetch messages for {target_url}")
@@ -583,9 +587,6 @@ def send_ai_response(
     )
     
     try:
-        # Get LinkedIn service for this outreach profile
-        from app.services.session_manager_sync import LinkedInSessionManager
-        
         session_manager = LinkedInSessionManager()
         linkedin_service = session_manager.get_service(outreach_profile_id)
         

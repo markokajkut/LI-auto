@@ -2,7 +2,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from fastapi import HTTPException
 from app import models
-from app.utils import render_message
+from app.utils.helpers import render_message
 from app.celery_app import celery_app
 from typing import Optional
 from app.crud_sync import (

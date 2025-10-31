@@ -7,7 +7,6 @@ celery_app = Celery(
     backend=f"{REDIS_URL}",  # Enable result backend for task scheduling
     include=[
         "app.tasks",
-        "app.tasks.campaign_tasks",
         "app.tasks.campaign_scheduler",
         "app.tasks.campaign_watchers"
     ]
