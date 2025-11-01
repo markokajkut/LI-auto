@@ -37,8 +37,23 @@ class LinkedInMicroserviceClient:
 
     # ------------ sessions ------------
 
-    def create_session(self, email: str, password: str, outreach_profile_id: int, cookies: Optional[dict] = None, user_agent: Optional[str] = None) -> Dict[str, Any]:
-        payload = {"email": email, "password": password, "outreach_profile_id": outreach_profile_id}
+    def create_session(
+        self,
+        email: str,
+        password: str,
+        outreach_profile_id: int,
+        target_profile_id: int,
+        task_id: str,
+        cookies: Optional[dict] = None,
+        user_agent: Optional[str] = None
+    ) -> Dict[str, Any]:
+        payload = {
+            "email": email, 
+            "password": password, 
+            "outreach_profile_id": outreach_profile_id, 
+            "target_profile_id": target_profile_id, 
+            "task_id": task_id
+        }
         if cookies:    payload["cookies"]    = cookies
         if user_agent: payload["user_agent"] = user_agent
         resp = self._request_with_retry("POST", f"{self.base_url}/session/create", data=json.dumps(payload))

@@ -374,10 +374,10 @@ def _execute_connection_request(
     
     # Create LinkedIn service
     session_manager = LinkedInSessionManager()
-    linkedin_service = session_manager.get_service(outreach_profile_id)
+    linkedin_service = session_manager.get_service(outreach_profile_id, target_profile_id, celery_task_id)
     
-    # Login to LinkedIn
-    if not linkedin_service.start():
+    # Login to LinkedIn (if not already logged in)
+    if not linkedin_service._logged_in:
         logger.error(f"{celery_task_id}: Failed to login to LinkedIn")
         session_manager.close_service(outreach_profile_id)
         return {"status": "failed", "details": "login_failed"}
@@ -568,10 +568,10 @@ def _execute_send_message(
     
     # Create LinkedIn service
     session_manager = LinkedInSessionManager()
-    linkedin_service = session_manager.get_service(outreach_profile_id)
+    linkedin_service = session_manager.get_service(outreach_profile_id, target_profile_id, celery_task_id)
     
-    # Login to LinkedIn
-    if not linkedin_service.start():
+    # Login to LinkedIn (if not already logged in)
+    if not linkedin_service._logged_in:
         logger.error(f"{celery_task_id}: Failed to login to LinkedIn")
         session_manager.close_service(outreach_profile_id)
         return {"status": "failed", "details": "login_failed"}

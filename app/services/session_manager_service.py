@@ -101,7 +101,7 @@ class LinkedInSessionManager:
         redis_client.close()
         logger.info(f"Session stored for {email} in Redis & DB")
 
-    def get_service(self, outreach_profile_id: int) -> 'LinkedInMicroserviceService':
+    def get_service(self, outreach_profile_id: int, target_profile_id: int, celery_task_id: str) -> 'LinkedInMicroserviceService':
         """
         Get LinkedIn service for a specific outreach profile.
         
@@ -147,6 +147,8 @@ class LinkedInSessionManager:
                     email=email,
                     password=password,
                     outreach_profile_id=outreach_profile_id,
+                    target_profile_id=target_profile_id,
+                    task_id=celery_task_id,
                     cookies=cookies,
                     user_agent=user_agent
                 )
@@ -159,6 +161,8 @@ class LinkedInSessionManager:
 
                 logger.info(f"Created new session {session_key} for profile {outreach_profile_id}")
                 
+                # Try to login - if session already exists and is logged in, this will succeed
+                # If there's a greenlet/threading conflict, we'll handle it
                 login_result = self.microservice_client.login_session(session_key)
                 if login_result.get("status") == "success":
                     logger.info(f"Login successful for session {session_key}")
@@ -166,8 +170,17 @@ class LinkedInSessionManager:
                     service._logged_in = True
                     return service
                 else:
-                    logger.error(f"Login failed for session {session_key}: {result.get('error')}")
-                    raise LinkedInServiceNotAvailable(f"Failed to login to session {session_key}: {login_result.get('error', 'Unknown error')}")
+                    error_msg = login_result.get('error', 'Unknown error')
+                    # Check if it's a thread/greenlet conflict (409 Conflict)
+                    if 'thread' in error_msg.lower() or 'greenlet' in error_msg.lower() or 'switch' in error_msg.lower():
+                        logger.warning(f"Session {session_key} has thread conflict, removing from cache and retrying...")
+                        # Remove from local cache so we try to create a fresh session
+                        self._sessions.pop(outreach_profile_id, None)
+                        # This is a transient issue - the session exists but can't be used from this thread
+                        # We should not retry automatically as it will likely fail again
+                        raise LinkedInServiceNotAvailable(f"Session {session_key} cannot be reused from this thread/worker. This is expected when multiple workers try to use the same session. Error: {error_msg}")
+                    logger.error(f"Login failed for session {session_key}: {error_msg}")
+                    raise LinkedInServiceNotAvailable(f"Failed to login to session {session_key}: {error_msg}")
         except Exception as e:
             logger.error(f"Error getting service for profile {outreach_profile_id}: {e}")
             raise LinkedInServiceNotAvailable(f"Failed to get LinkedIn service: {e}")

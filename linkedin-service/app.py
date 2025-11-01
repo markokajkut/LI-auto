@@ -10,35 +10,73 @@ from dotenv import load_dotenv
 from collections import defaultdict
 from linkedin_service import LinkedInService
 
-# Per-session mutex to serialize Playwright actions for that session
-_session_locks = defaultdict(threading.Lock)
-
-load_dotenv()   # Load environment variables from .env file
-
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+load_dotenv()   # Load environment variables from .env file
 
 
 app = Flask(__name__)
 CORS(app)  # Enable CORS for cross-origin requests
 
 # Configuration
-
 LINKEDIN_SERVICE_PORT = int(os.getenv('LINKEDIN_SERVICE_PORT', 5001))
 MAIN_BACKEND_URL = os.getenv('MAIN_BACKEND_URL', 'http://localhost:8000')
 # How long to wait if a session is busy (blocks instead of 429)
 LOCK_TIMEOUT_SECONDS = int(os.getenv("SESSION_LOCK_TIMEOUT_SECONDS", "60"))
 
-# Store active sessions
+# Per-session mutex to serialize Playwright actions for that session
 active_sessions: Dict[str, LinkedInService] = {}
+active_sessions_lock = threading.RLock()
+_session_locks: Dict[str, threading.Lock] = {}
+
+# # Lock per profile to prevent simultaneous browser starts
+# _profile_locks: Dict[int, threading.Lock] = {}
+# _profile_locks_lock = threading.RLock()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _skey(key) -> str:
+    return str(key)
+
+
+def _get_session_lock(session_key: str) -> threading.Lock:
+    """Get or create a lock for a session key."""
+    with active_sessions_lock:
+        if session_key not in _session_locks:
+            _session_locks[session_key] = threading.Lock()
+        return _session_locks[session_key]
+
+
+def _resolve_service(session_key: str) -> Optional[LinkedInService]:
+    sk = _skey(session_key)
+    with active_sessions_lock:
+        service = active_sessions.get(sk)
+        if service is not None:
+            return service
+        if sk in active_sessions:
+            service = active_sessions.pop(sk)
+            active_sessions[sk] = service
+            return service
+    return None  # Session not found
+
+def _remove_session(session_key: str) -> None:
+    sk = _skey(session_key)
+    with active_sessions_lock:
+        active_sessions.pop(sk, None)
+        _session_locks.pop(sk, None)
+
 
 @app.route('/health', methods=['GET'])
 def health_check():
     """Health check endpoint"""
     return jsonify({
         "status": "healthy",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": _now_iso(),
         "active_sessions": len(active_sessions)
     })
 
@@ -49,7 +87,7 @@ def create_session():
         data = request.get_json() or {}
         
         # Validate required fields
-        required = ["email", "password", "outreach_profile_id"]
+        required = ["email", "password", "outreach_profile_id", "target_profile_id", "task_id"]
         missing = [k for k in required if k not in data]
         if missing:
             return jsonify(
@@ -64,17 +102,39 @@ def create_session():
         outreach_profile_id = data['outreach_profile_id']
         cookies = data.get('cookies', None)
         user_agent = data.get('user_agent', None)
+        target_profile_id = data.get('target_profile_id', None)
+        task_id = data.get('task_id', None)
         
-        # Create session key -> app maps 1:1: session_key == outreach_profile_id
-        session_key = outreach_profile_id
+        # Create session key -> app maps 1:1: session_key == outreach_profile_id-task_id
+        session_key = _skey(f"{outreach_profile_id}-{task_id}-{target_profile_id}")
+        # profile_key = _skey(outreach_profile_id)
         
         # Check if session already exists
-        if session_key in active_sessions:
-            logger.info(f"[create_session] Session already exists for {email}")
-            logger.info(f"[create_session] Reusing session for outreach_profile_id={session_key}")
-            return jsonify({"status": "success", "session_key": session_key})
+        with active_sessions_lock:
+            if session_key in active_sessions:
+                logger.info(f"[create_session] Session already exists for {email}")
+                logger.info(f"[create_session] Reusing session for outreach_profile_id={session_key}")
+                return jsonify({"status": "success", "session_key": session_key})
         
-        # Create new LinkedIn service
+        # # Get or create lock for this profile to prevent simultaneous browser starts
+        # with _profile_locks_lock:
+        #     if profile_key not in _profile_locks:
+        #         logger.info(f"[create_session] Creating profile lock for profile {target_profile_id}")
+        #         _profile_locks[profile_key] = threading.Lock()
+        #     profile_lock = _profile_locks[profile_key]
+        
+        # # Acquire profile lock to ensure only one browser starts at a time per profile
+        # logger.info(f"[create_session] Acquiring profile lock for profile {target_profile_id} before creating browser...")
+        # profile_lock.acquire()
+        # try:
+        # Double-check session doesn't exist after acquiring lock (another thread might have created it)
+        with active_sessions_lock:
+            if session_key in active_sessions:
+                logger.info(f"[create_session] Session {session_key} was created by another thread, reusing it")
+                return jsonify({"status": "success", "session_key": session_key})
+        
+        # Create new LinkedIn service (this will start a browser)
+        logger.info(f"[create_session] Creating new browser instance for profile {target_profile_id}, task {task_id}")
         service = LinkedInService(
             email=email,
             password=password,
@@ -85,15 +145,21 @@ def create_session():
         # Set the outreach profile ID
         service.set_outreach_profile_id(outreach_profile_id)
         
-        # Store session
-        active_sessions[session_key] = service
+        # Store session and create lock for it
+        with active_sessions_lock:
+            active_sessions[session_key] = service
+            # Ensure lock exists for this session
+            _get_session_lock(session_key)
         
-        logger.info(f"[create_session] Created new session for {email} (profile_id: {outreach_profile_id})")
+        logger.info(f"[create_session] Created new session {session_key} for {email} (profile_id: {target_profile_id})")
         
         return jsonify({
             "status": "success",
             "session_key": session_key,
         })
+        # finally:
+        #     profile_lock.release()
+        #     logger.info(f"[create_session] Released profile lock for profile {target_profile_id}")
         
     except Exception as e:
         logger.error(f"[create_session] Error creating session: {e}")
@@ -105,21 +171,22 @@ def create_session():
 @app.route('/session/<session_key>/login', methods=['POST'])
 def login_session(session_key: str):
     """Login to LinkedIn for a specific session"""
-    if session_key not in active_sessions:
+    session_key = _skey(session_key)
+    service = _resolve_service(session_key)
+
+    if service is None:
         return jsonify({
             "status": "error",
             "error": "Session not found",
         }), 404
 
-    lock = _session_locks[session_key]
+    lock = _get_session_lock(session_key)
     if not lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
         return jsonify({"status": "error", "error": "Session lock timeout"}), 503
 
     # if not lock.acquire(blocking=False):
     #     return jsonify({"status": "busy", "error": "Session is busy with another action"}), 429
     try:
-        service = active_sessions[session_key]
-        
         # Attempt login
         login_success = service.start()
         if not login_success:
@@ -148,13 +215,15 @@ def login_session(session_key: str):
 @app.route('/session/<session_key>/logout', methods=['POST'])
 def logout_session(session_key: str):
     """Logout and close a LinkedIn session"""
-    if session_key not in active_sessions:
+    session_key = _skey(session_key)
+    service = _resolve_service(session_key)
+    if service is None:
         return jsonify({
             "status": "error",
             "error": "Session not found"
         }), 404
 
-    lock = _session_locks[session_key]
+    lock = _get_session_lock(session_key)
     if not lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
         return jsonify({"status": "error", "error": "Session lock timeout"}), 503
     
@@ -163,12 +232,11 @@ def logout_session(session_key: str):
     
     try:
         try:
-            service = active_sessions[session_key]
             # Close session
             service.close()
         finally:
             # Remove from active sessions
-            del active_sessions[session_key]
+            _remove_session(session_key)
         logger.info(f"[logout_session] Session {session_key} closed successfully")
         return jsonify({
             "status": "success",
@@ -189,13 +257,15 @@ def logout_session(session_key: str):
 @app.route('/session/<session_key>/profile/<path:profile_url>', methods=['GET'])
 def fetch_profile(session_key: str, profile_url: str):
     """Fetch LinkedIn profile information"""
-    if session_key not in active_sessions:
+    session_key = _skey(session_key)
+    service = _resolve_service(session_key)
+    if service is None:
         return jsonify({
             "status": "error",
             "error": "Session not found"
         }), 404
 
-    lock = _session_locks[session_key]
+    lock = _get_session_lock(session_key)
     if not lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
         return jsonify({"status": "error", "error": "Session lock timeout"}), 503
     
@@ -203,8 +273,6 @@ def fetch_profile(session_key: str, profile_url: str):
     #     return jsonify({"status": "busy", "error": "Session is busy with another action"}), 429
     
     try:
-        service = active_sessions[session_key]
-        
         # Fetch profile data
         profile_data = service.fetch_profile_info(profile_url)
         if not profile_data:
@@ -235,13 +303,15 @@ def fetch_profile(session_key: str, profile_url: str):
 @app.route('/session/<session_key>/connection/<path:profile_url>', methods=['POST'])
 def send_connection_request(session_key: str, profile_url: str):
     """Send connection request to a LinkedIn profile"""
-    if session_key not in active_sessions:
+    session_key = _skey(session_key)
+    service = _resolve_service(session_key)
+    if service is None:
         return jsonify({
             "status": "error",
             "error": "Session not found",
         }), 404
 
-    lock = _session_locks[session_key]
+    lock = _get_session_lock(session_key)
     if not lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
         return jsonify({"status": "error", "error": "Session lock timeout"}), 503
     
@@ -251,7 +321,6 @@ def send_connection_request(session_key: str, profile_url: str):
     #     return jsonify({"status": "busy", "error": "Session is busy with another action"}), 429
     
     try:
-        service = active_sessions[session_key]
         note = payload.get('note', '')
         
         # Send connection request
@@ -283,7 +352,9 @@ def send_connection_request(session_key: str, profile_url: str):
 @app.route('/session/<session_key>/message/<path:profile_url>', methods=['POST'])
 def send_message(session_key: str, profile_url: str):
     """Send message to a LinkedIn profile"""
-    if session_key not in active_sessions:
+    session_key = _skey(session_key)
+    service = _resolve_service(session_key)
+    if service is None:
         return jsonify({
             "status": "error",
             "error": "Session not found"
@@ -297,7 +368,7 @@ def send_message(session_key: str, profile_url: str):
             "error": "Message content is required"
         }), 400
         
-    lock = _session_locks[session_key]
+    lock = _get_session_lock(session_key)
     if not lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
         return jsonify({"status": "error", "error": "Session lock timeout"}), 503
     
@@ -305,7 +376,6 @@ def send_message(session_key: str, profile_url: str):
     #     return jsonify({"status": "busy", "error": "Session is busy with another action"}), 429
     try:
         message = payload.get('message')
-        service = active_sessions[session_key]
         
         # Send message
         success = service.send_message(profile_url, message)
@@ -335,21 +405,21 @@ def send_message(session_key: str, profile_url: str):
 @app.route('/session/<session_key>/messages/<path:profile_url>', methods=['GET'])
 def get_messages(session_key: str, profile_url: str):
     """Get all messages from a chat"""
-    if session_key not in active_sessions:
+    session_key = _skey(session_key)
+    service = _resolve_service(session_key)
+    if service is None:
         return jsonify({
             "status": "error",
             "error": "Session not found"
         }), 404
 
-    lock = _session_locks[session_key]
+    lock = _get_session_lock(session_key)
     if not lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
         return jsonify({"status": "error", "error": "Session lock timeout"}), 503
     
     # if not lock.acquire(blocking=False):
     #     return jsonify({"status": "busy", "error": "Session is busy with another action"}), 429
     try:
-        service = active_sessions[session_key]
-        
         # Get all messages
         messages = service.get_all_messages_from_chat(profile_url)
         
@@ -380,14 +450,14 @@ def get_messages(session_key: str, profile_url: str):
 @app.route('/session/<session_key>/cookies', methods=['GET'])
 def get_cookies(session_key: str):
     """Get cookies for a session"""
-    if session_key not in active_sessions:
+    session_key = _skey(session_key)
+    service = _resolve_service(session_key)
+    if service is None:
         return jsonify({
             "status": "error",
             "error": "Session not found"
         }), 404
     try:
-        service = active_sessions[session_key]
-        
         # Get cookies
         cookies = service.get_cookies()
         logger.info(f"[get_cookies] Retrieved cookies for session {session_key}")
@@ -407,14 +477,14 @@ def get_cookies(session_key: str):
 @app.route('/session/<session_key>/user-agent', methods=['GET'])
 def get_user_agent(session_key: str):
     """Get user agent for a session"""
-    if session_key not in active_sessions:
+    session_key = _skey(session_key)
+    service = _resolve_service(session_key)
+    if service is None:
         return jsonify({
             "status": "error",
             "error": "Session not found"
         }), 404
     try:
-        service = active_sessions[session_key]
-        
         # Get user agent
         user_agent = service.user_agent
         logger.info(f"[get_user_agent] Retrieved user agent for session {session_key}")
