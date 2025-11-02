@@ -1,412 +1,379 @@
 from flask import Flask, request, jsonify
 from flask_cors import CORS
-import os
-import json
-import logging
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional, List
-from dotenv import load_dotenv
-
-load_dotenv()
-
-# Configure logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-# Import LinkedIn service
 from linkedin_service import LinkedInService
+from sessions import ensure_session, close_session, get_number_of_active_sessions
+from logger import logger
+from settings import LINKEDIN_SERVICE_PORT, LOCK_TIMEOUT_SECONDS
+
 
 app = Flask(__name__)
 CORS(app)  # Enable CORS for cross-origin requests
 
-# Configuration
-LINKEDIN_SERVICE_PORT = int(os.getenv('LINKEDIN_SERVICE_PORT', 5001))
-MAIN_BACKEND_URL = os.getenv('MAIN_BACKEND_URL', 'http://localhost:8000')
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
-# Store active sessions
-active_sessions: Dict[str, LinkedInService] = {}
+def _skey(key) -> str:
+    return str(key)
+
 
 @app.route('/health', methods=['GET'])
 def health_check():
     """Health check endpoint"""
     return jsonify({
         "status": "healthy",
-        "service": "linkedin-microservice",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "active_sessions": len(active_sessions)
+        "timestamp": _now_iso(),
+        "active_sessions": get_number_of_active_sessions()
     })
 
 @app.route('/session/create', methods=['POST'])
 def create_session():
     """Create a new LinkedIn session"""
     try:
-        data = request.get_json()
+        data = request.get_json() or {}
         
         # Validate required fields
-        required_fields = ['email', 'password', 'outreach_profile_id']
-        for field in required_fields:
-            if field not in data:
-                return jsonify({
-                    "error": f"Missing required field: {field}",
-                    "status": "error"
-                }), 400
-        
-        email = data['email']
-        password = data['password']
-        outreach_profile_id = data['outreach_profile_id']
-        cookies = data.get('cookies')
-        user_agent = data.get('user_agent')
-        
-        # Create session key
-        session_key = f"{outreach_profile_id}"
-        
-        # Check if session already exists
-        if session_key in active_sessions:
-            logger.info(f"Session already exists for {email}")
+        required = "outreach_profile_id"
+        if required not in data:
             return jsonify({
-                "status": "success",
-                "message": "Session already exists",
-                "session_key": session_key,
-                "outreach_profile_id": outreach_profile_id
-            })
+                "status": "error", 
+                "error": f"Missing required field: {required}"
+            }), 400
         
-        # Create new LinkedIn service
-        linkedin_service = LinkedInService(
-            email=email,
-            password=password,
-            cookies=cookies,
-            user_agent=user_agent
-        )
-        
-        # Set the outreach profile ID
-        linkedin_service.set_outreach_profile_id(outreach_profile_id)
-        
-        # Store session
-        active_sessions[session_key] = linkedin_service
-        
-        logger.info(f"Created new session for {email} (profile_id: {outreach_profile_id})")
+        outreach_profile_id = data['outreach_profile_id']
+
+        # Create session key
+        session_key = str(outreach_profile_id)
+        # Create session
+        session = ensure_session(session_key)
+        logger.info(f"[create_session] Active session for {outreach_profile_id} ({session})")
         
         return jsonify({
             "status": "success",
-            "message": "Session created successfully",
             "session_key": session_key,
-            "outreach_profile_id": outreach_profile_id
         })
-        
+
     except Exception as e:
-        logger.error(f"Error creating session: {e}")
+        logger.exception(f"[create_session] Error creating session: {e}")
         return jsonify({
             "error": str(e),
             "status": "error"
         }), 500
 
-@app.route('/session/<session_key>/login', methods=['POST'])
-def login_session(session_key: str):
-    """Login to LinkedIn for a specific session"""
-    try:
-        if session_key not in active_sessions:
-            return jsonify({
-                "error": "Session not found",
-                "status": "error"
-            }), 404
-        
-        linkedin_service = active_sessions[session_key]
-        
-        # Attempt login
-        login_success = linkedin_service.start()
-        # login_success = linkedin_service.login()
-        
-        if login_success:
-            logger.info(f"Login successful for session {session_key}")
-            return jsonify({
-                "status": "success",
-                "message": "Login successful",
-                "session_key": session_key
-            })
-        else:
-            logger.error(f"Login failed for session {session_key}")
-            return jsonify({
-                "status": "error",
-                "message": "Login failed"
-            }), 401
-            
-    except Exception as e:
-        logger.error(f"Error during login for session {session_key}: {e}")
-        return jsonify({
-            "error": str(e),
-            "status": "error"
-        }), 500
 
 @app.route('/session/<session_key>/logout', methods=['POST'])
 def logout_session(session_key: str):
     """Logout and close a LinkedIn session"""
-    try:
-        if session_key not in active_sessions:
-            return jsonify({
-                "error": "Session not found",
-                "status": "error"
-            }), 404
-        
-        linkedin_service = active_sessions[session_key]
-        
-        # Close session
-        linkedin_service.close()
-        
-        # Remove from active sessions
-        del active_sessions[session_key]
-        
-        logger.info(f"Session {session_key} closed successfully")
-        
+    session_key = _skey(session_key)
+    service = ensure_session(session_key)
+    if service is None:
         return jsonify({
-            "status": "success",
-            "message": "Session closed successfully",
-            "session_key": session_key
-        })
-        
-    except Exception as e:
-        logger.error(f"Error closing session {session_key}: {e}")
-        return jsonify({
-            "error": str(e),
-            "status": "error"
-        }), 500
+            "status": "error",
+            "error": "Session not found"
+        }), 404
 
-@app.route('/session/<session_key>/profile/<path:profile_url>', methods=['GET'])
-def fetch_profile(session_key: str, profile_url: str):
+    status = close_session(session_key)
+    if not status:
+        return jsonify({"status": "error", "error": "Failed to close session"}), 500
+    
+    logger.info(f"[logout_session] Session {session_key} closed successfully")
+    return jsonify({
+        "status": "success",
+        "session_key": session_key
+    })
+
+
+
+@app.route('/session/<session_key>/profile/fetch', methods=['POST'])
+def fetch_profile(session_key: str):
     """Fetch LinkedIn profile information"""
+    session_key = _skey(session_key)
+    session = ensure_session(session_key)
+    if session is None:
+        return jsonify({
+            "status": "error",
+            "error": "Session not found"
+        }), 404
+
+    data = request.get_json() or {} 
+    # Validate required fields
+    required = ["email", "password", "outreach_profile_id", "target_profile_url"]
+    missing = [k for k in required if k not in data]
+    if missing:
+        return jsonify({
+            "status": "error", 
+            "error": f"Missing required fields: {', '.join(missing)}"
+        }), 400
+
+    email = data['email']
+    password = data['password']
+    outreach_profile_id = data['outreach_profile_id']
+    cookies = data.get('cookies', None)
+    user_agent = data.get('user_agent', None)
+    target_profile_url = data['target_profile_url']
+
+    service = LinkedInService(email, password, cookies, user_agent)
+    service.set_outreach_profile_id(outreach_profile_id)
     try:
-        if session_key not in active_sessions:
+        # Attempt login
+        login_success = service.login()
+        if not login_success:
+            logger.error(f"[fetch_profile] Login failed for {target_profile_url}")
+            service.close()
             return jsonify({
-                "error": "Session not found",
-                "status": "error"
-            }), 404
-        
-        linkedin_service = active_sessions[session_key]
-        
+                "status": "error",
+                "error": "Login failed"
+                }), 401
         # Fetch profile data
-        profile_data = linkedin_service.fetch_profile_info(profile_url)
-        
-        if profile_data:
-            logger.info(f"Profile fetched successfully for {profile_url}")
-            return jsonify({
-                "status": "success",
-                "profile_data": profile_data,
-                "profile_url": profile_url
-            })
-        else:
-            logger.warning(f"Failed to fetch profile for {profile_url}")
+        profile_data = service.fetch_profile_info(target_profile_url)
+        if not profile_data:
+            logger.error(f"[fetch_profile] Failed to fetch profile for {target_profile_url}")
+            service.close()
             return jsonify({
                 "status": "error",
                 "message": "Failed to fetch profile data"
             }), 400
-            
-    except Exception as e:
-        logger.error(f"Error fetching profile {profile_url}: {e}")
-        return jsonify({
-            "error": str(e),
-            "status": "error"
-        }), 500
 
-@app.route('/session/<session_key>/connection/<path:profile_url>', methods=['POST'])
-def send_connection_request(session_key: str, profile_url: str):
-    """Send connection request to a LinkedIn profile"""
-    try:
-        if session_key not in active_sessions:
-            return jsonify({
-                "error": "Session not found",
-                "status": "error"
-            }), 404
-        
-        data = request.get_json() or {}
-        note = data.get('note', '')
-        
-        linkedin_service = active_sessions[session_key]
-        
-        # Send connection request
-        success = linkedin_service.send_connection_request(profile_url, note)
-        
-        if success:
-            logger.info(f"Connection request sent successfully to {profile_url}")
-            return jsonify({
-                "status": "success",
-                "message": "Connection request sent successfully",
-                "profile_url": profile_url
-            })
-        else:
-            logger.warning(f"Failed to send connection request to {profile_url}")
-            return jsonify({
-                "status": "error",
-                "message": "Failed to send connection request"
-            }), 400
-            
-    except Exception as e:
-        logger.error(f"Error sending connection request to {profile_url}: {e}")
-        return jsonify({
-            "error": str(e),
-            "status": "error"
-        }), 500
-
-@app.route('/session/<session_key>/message/<path:profile_url>', methods=['POST'])
-def send_message(session_key: str, profile_url: str):
-    """Send message to a LinkedIn profile"""
-    try:
-        if session_key not in active_sessions:
-            return jsonify({
-                "error": "Session not found",
-                "status": "error"
-            }), 404
-        
-        data = request.get_json()
-        if not data or 'message' not in data:
-            return jsonify({
-                "error": "Message content is required",
-                "status": "error"
-            }), 400
-        
-        message = data['message']
-        linkedin_service = active_sessions[session_key]
-        
-        # Send message
-        success = linkedin_service.send_message(profile_url, message)
-        
-        if success:
-            logger.info(f"Message sent successfully to {profile_url}")
-            return jsonify({
-                "status": "success",
-                "message": "Message sent successfully",
-                "profile_url": profile_url
-            })
-        else:
-            logger.warning(f"Failed to send message to {profile_url}")
-            return jsonify({
-                "status": "error",
-                "message": "Failed to send message"
-            }), 400
-            
-    except Exception as e:
-        logger.error(f"Error sending message to {profile_url}: {e}")
-        return jsonify({
-            "error": str(e),
-            "status": "error"
-        }), 500
-
-@app.route('/session/<session_key>/messages/<path:profile_url>', methods=['GET'])
-def get_messages(session_key: str, profile_url: str):
-    """Get all messages from a chat"""
-    try:
-        if session_key not in active_sessions:
-            return jsonify({
-                "error": "Session not found",
-                "status": "error"
-            }), 404
-        
-        linkedin_service = active_sessions[session_key]
-        
-        # Get all messages
-        messages = linkedin_service.get_all_messages_from_chat(profile_url)
-        
-        if messages is not False:
-            logger.info(f"Retrieved {len(messages)} messages from {profile_url}")
-            return jsonify({
-                "status": "success",
-                "messages": messages,
-                "message_count": len(messages),
-                "profile_url": profile_url
-            })
-        else:
-            logger.warning(f"Failed to retrieve messages from {profile_url}")
-            return jsonify({
-                "status": "error",
-                "message": "Failed to retrieve messages"
-            }), 400
-            
-    except Exception as e:
-        logger.error(f"Error retrieving messages from {profile_url}: {e}")
-        return jsonify({
-            "error": str(e),
-            "status": "error"
-        }), 500
-
-@app.route('/session/<session_key>/cookies', methods=['GET'])
-def get_cookies(session_key: str):
-    """Get cookies for a session"""
-    try:
-        if session_key not in active_sessions:
-            return jsonify({
-                "error": "Session not found",
-                "status": "error"
-            }), 404
-        
-        linkedin_service = active_sessions[session_key]
-        
-        # Get cookies
-        cookies = linkedin_service.get_cookies()
-        
+        logger.info(f"[fetch_profile] Profile fetched successfully for {target_profile_url}")
+        session_data = service.get_session_data()
+        cookies = session_data.get('cookies', None)
+        user_agent = session_data.get('user_agent', None)
+        logger.info(f"[fetch_profile] Session data fetched successfully for {target_profile_url}")
+        service.close()
         return jsonify({
             "status": "success",
+            "profile_data": profile_data,
             "cookies": cookies,
-            "session_key": session_key
+            "user_agent": user_agent
         })
-        
     except Exception as e:
-        logger.error(f"Error getting cookies for session {session_key}: {e}")
+        logger.error(f"[fetch_profile] Error fetching profile {target_profile_url} for session {session_key}: {e}")
+        service.close()
         return jsonify({
-            "error": str(e),
-            "status": "error"
+            "status": "error",
+            "error": str(e)
         }), 500
 
-@app.route('/session/<session_key>/user-agent', methods=['GET'])
-def get_user_agent(session_key: str):
-    """Get user agent for a session"""
+
+@app.route('/session/<session_key>/connection', methods=['POST'])
+def send_connection_request(session_key: str):
+    """Send connection request to a LinkedIn profile"""
+    session_key = _skey(session_key)
+    session = ensure_session(session_key)
+    if session is None:
+        return jsonify({
+            "status": "error",
+            "error": "Session not found"
+        }), 404
+
+    data = request.get_json() or {} 
+    # Validate required fields
+    required = ["email", "password", "outreach_profile_id", "target_profile_url"]
+    missing = [k for k in required if k not in data]
+    if missing:
+        return jsonify({
+            "status": "error", 
+            "error": f"Missing required fields: {', '.join(missing)}"
+        }), 400
+
+    email = data['email']
+    password = data['password']
+    outreach_profile_id = data['outreach_profile_id']
+    cookies = data.get('cookies', None)
+    user_agent = data.get('user_agent', None)
+    target_profile_url = data['target_profile_url']
+    additional_note = data.get('additional_note', '')
+
+    service = LinkedInService(email, password, cookies, user_agent)
+    service.set_outreach_profile_id(outreach_profile_id)
     try:
-        if session_key not in active_sessions:
+        # Attempt login
+        login_success = service.login()
+        if not login_success:
+            logger.error(f"[send_connection_request] Login failed for {target_profile_url}")
+            service.close()
             return jsonify({
-                "error": "Session not found",
-                "status": "error"
-            }), 404
-        
-        linkedin_service = active_sessions[session_key]
-        
-        # Get user agent
-        user_agent = linkedin_service.user_agent
-        
+                "status": "error",
+                "error": "Login failed"
+                }), 401
+
+        # Send connection request
+        success = service.send_connection_request(target_profile_url, additional_note)
+        if not success:
+            logger.error(f"[send_connection_request] Failed to send connection request to {target_profile_url}")
+            service.close()
+            return jsonify({
+                "status": "error",
+                "error": "Failed to send connection request"
+            }), 400
+
+        logger.info(f"[send_connection_request] Connection request sent successfully to {target_profile_url}")
+        session_data = service.get_session_data()
+        cookies = session_data.get('cookies', None)
+        user_agent = session_data.get('user_agent', None)
+        logger.info(f"[send_connection_request] Session data fetched successfully for {target_profile_url}")
+        service.close()
         return jsonify({
             "status": "success",
-            "user_agent": user_agent,
-            "session_key": session_key
+            "target_profile_url": target_profile_url,
+            "cookies": cookies,
+            "user_agent": user_agent
         })
-        
+            
     except Exception as e:
-        logger.error(f"Error getting user agent for session {session_key}: {e}")
+        logger.error(f"[send_connection_request] Error sending connection request to {target_profile_url}: {e}")
+        service.close()
         return jsonify({
-            "error": str(e),
-            "status": "error"
+            "status": "error",
+            "error": str(e)
         }), 500
 
-@app.route('/sessions', methods=['GET'])
-def list_sessions():
-    """List all active sessions"""
+
+@app.route('/session/<session_key>/messages/send', methods=['POST'])
+def send_message(session_key: str):
+    """Send message to a LinkedIn profile"""
+    session_key = _skey(session_key)
+    session = ensure_session(session_key)
+    if session is None:
+        return jsonify({
+            "status": "error",
+            "error": "Session not found"
+        }), 404
+
+    data = request.get_json() or {} 
+    # Validate required fields
+    required = ["email", "password", "outreach_profile_id", "target_profile_url", "message"]
+    missing = [k for k in required if k not in data]
+    if missing:
+        return jsonify({
+            "status": "error", 
+            "error": f"Missing required fields: {', '.join(missing)}"
+        }), 400
+
+    email = data['email']
+    password = data['password']
+    outreach_profile_id = data['outreach_profile_id']
+    cookies = data.get('cookies', None)
+    user_agent = data.get('user_agent', None)
+    target_profile_url = data['target_profile_url']
+    message = data['message']
+
+    service = LinkedInService(email, password, cookies, user_agent)
+    service.set_outreach_profile_id(outreach_profile_id)
     try:
-        sessions_info = []
-        for session_key, service in active_sessions.items():
-            sessions_info.append({
-                "session_key": session_key,
-                "email": service.email,
-                "user_agent": service.user_agent,
-                "is_logged_in": hasattr(service, 'page') and service.page is not None
-            })
-        
+        # Attempt login
+        login_success = service.login()
+        if not login_success:
+            logger.error(f"[send_message] Login failed for {target_profile_url}")
+            service.close()
+            return jsonify({
+                "status": "error",
+                "error": "Login failed"
+                }), 401
+
+        # Send message
+        success = service.send_message(target_profile_url, message)
+        if not success:
+            logger.error(f"[send_message] Failed to send message to {target_profile_url}")
+            service.close()
+            return jsonify({
+                "status": "error",
+                "error": "Failed to send message"
+            }), 400
+        logger.info(f"[send_message] Message sent successfully to {target_profile_url}")
+        session_data = service.get_session_data()
+        cookies = session_data.get('cookies', None)
+        user_agent = session_data.get('user_agent', None)
+        logger.info(f"[send_message] Session data fetched successfully for {target_profile_url}")
+        service.close()
         return jsonify({
             "status": "success",
-            "sessions": sessions_info,
-            "total_sessions": len(active_sessions)
+            "target_profile_url": target_profile_url,
+            "cookies": cookies,
+            "user_agent": user_agent
         })
-        
     except Exception as e:
-        logger.error(f"Error listing sessions: {e}")
+        logger.error(f"[send_message] Error sending message to {target_profile_url} for session {session_key}: {e}")
+        service.close()
         return jsonify({
-            "error": str(e),
-            "status": "error"
+            "status": "error",
+            "error": str(e)
         }), 500
+
+
+@app.route('/session/<session_key>/messages/get', methods=['POST'])
+def get_messages(session_key: str):
+    """Get all messages from a chat"""
+    session_key = _skey(session_key)
+    session = ensure_session(session_key)
+    if session is None:
+        return jsonify({
+            "status": "error",
+            "error": "Session not found"
+        }), 404
+
+    data = request.get_json() or {} 
+    # Validate required fields
+    required = ["email", "password", "outreach_profile_id", "target_profile_url"]
+    missing = [k for k in required if k not in data]
+    if missing:
+        return jsonify({
+            "status": "error", 
+            "error": f"Missing required fields: {', '.join(missing)}"
+        }), 400
+
+    email = data['email']
+    password = data['password']
+    outreach_profile_id = data['outreach_profile_id']
+    cookies = data.get('cookies', None)
+    user_agent = data.get('user_agent', None)
+    target_profile_url = data['target_profile_url']
+
+    service = LinkedInService(email, password, cookies, user_agent)
+    service.set_outreach_profile_id(outreach_profile_id)
+    try:
+        # Attempt login
+        login_success = service.login()
+        if not login_success:
+            logger.error(f"[get_messages] Login failed for {target_profile_url}")
+            service.close()
+            return jsonify({
+                "status": "error",
+                "error": "Login failed"
+                }), 401
+        # Get all messages
+        messages = service.get_all_messages_from_chat(target_profile_url)
+        if messages is False:
+            logger.error(f"[get_messages] Failed to retrieve messages from {target_profile_url} for session {session_key}")
+            service.close()
+            return jsonify({
+                "status": "error",
+                "error": "Failed to retrieve messages"
+            }), 400
+
+        logger.info(f"[get_messages] Retrieved {len(messages)} messages from {target_profile_url}")
+        session_data = service.get_session_data()
+        cookies = session_data.get('cookies', None)
+        user_agent = session_data.get('user_agent', None)
+        logger.info(f"[get_messages] Session data fetched successfully for {target_profile_url}")
+        service.close()
+        return jsonify({
+            "status": "success",
+            "messages": messages,
+            "message_count": len(messages),
+            "target_profile_url": target_profile_url,
+            "cookies": cookies,
+            "user_agent": user_agent
+        })
+    except Exception as e:
+        logger.error(f"[get_messages] Error retrieving messages from {target_profile_url} for session {session_key}: {e}")
+        service.close()
+        return jsonify({
+            "status": "error",
+            "error": str(e)
+        }), 500
+
+
 
 @app.errorhandler(404)
 def not_found(error):
@@ -423,7 +390,7 @@ def internal_error(error):
     }), 500
 
 if __name__ == '__main__':
-    from gevent import monkey
-    monkey.patch_all()
+    # from gevent import monkey
+    # monkey.patch_all()
     logger.info(f"Starting LinkedIn microservice on port {LINKEDIN_SERVICE_PORT}")
     app.run(host='0.0.0.0', port=LINKEDIN_SERVICE_PORT, debug=False)

@@ -23,11 +23,12 @@ from app.crud_sync import (
     create_campaign_step_history,
     get_campaign_history_by_id
 )
-from app.services.session_manager_service import LinkedInSessionManager
+from app.services.service_manager import LinkedInMicroserviceService
 from app.tasks.campaign_watchers import (
     connection_watcher, incoming_message_watcher, _trigger_next_campaign_step
 )
-from app.utils import render_message
+from app.utils.helpers import render_message
+from app.utils.locks import profile_lock
 from app.settings import logger, CELERY_WORKER_CHECK_INTERVAL, N8N_WEBHOOK_URL
 
 
@@ -53,140 +54,149 @@ def run_campaign_with_scheduling(
     celery_task_id = self.request.id
     campaign_runtime_id = uuid.uuid4()
     logger.info(f"📌 {celery_task_id}: Campaign orchestration started with runtime ID {campaign_runtime_id}")
-    
-    campaign_template_id = campaign_payload_dict.get("campaign_template_id")
-    outreach_profile_id = campaign_payload_dict.get("outreach_profile_id")
-    target_profiles = campaign_payload_dict.get("target_profiles")
 
-    # Get user ID by outreach profile ID
-    with SyncSessionLocal() as db:
-        user_id = get_user_id_by_outreach_profile(db, outreach_profile_id)
-        if not user_id:
-            logger.error(f"Could not find user for outreach_profile {outreach_profile_id}")
-            return {
-                "status": "failed", 
-                "error": "user_not_found"
-            }
-    
-    scheduled_tasks_summary = []
-    # Schedule tasks for each target
-    for target in target_profiles:
-        target_url = target["url"]
-        target_variables = target["variables"]
-        
-        # Ensure target profile exists in database and get target profile ID
+    try:
+        campaign_template_id = campaign_payload_dict.get("campaign_template_id")
+        outreach_profile_id = campaign_payload_dict.get("outreach_profile_id")
+        target_profiles = campaign_payload_dict.get("target_profiles")
+
+        # Get user ID by outreach profile ID
         with SyncSessionLocal() as db:
-            target_profile = get_target_profile_by_url(db, target_url)
-            if not target_profile:
-                # Initialize target profile
-                update_target_profile(db, profile_url=target_url, profile_data=None)
-                target_profile = get_target_profile_by_url(db, target_url)
-                target_profile_id = target_profile.id
-            else:
-                target_profile_id = target_profile.id
-            
-            # Create campaign history record ONCE per target profile (campaign runtime ID is unique)
-            campaign_history = create_campaign_history(
-                db=db,
-                user_id=user_id,
-                campaign_runtime_id=campaign_runtime_id,
-                outreach_profile_id=outreach_profile_id,
-                target_profile_id=target_profile_id,
-                campaign_template_id=campaign_template_id,
-                number_of_steps=len(campaign_step_templates_list)
-            )
-            campaign_history_id = campaign_history.id
+            user_id = get_user_id_by_outreach_profile(db, outreach_profile_id)
+            if not user_id:
+                logger.error(f"Could not find user for outreach_profile {outreach_profile_id}")
+                return {
+                    "status": "failed", 
+                    "error": "user_not_found"
+                }
         
-        # Calculate execution times and schedule tasks
-        cumulative_delay_seconds = 0
-        current_time = datetime.now(timezone.utc)
-        
-        # Schedule tasks for each step
-        for step in sorted(campaign_step_templates_list, key=lambda s: s["step_number"]):
-            step_number = step["step_number"]
-            delay_seconds = step["delay_timestamp"]  # Already converted to seconds
+        scheduled_tasks_summary = []
+        # Schedule tasks for each target
+        for target in target_profiles:
+            target_url = target["url"]
+            target_variables = target["variables"]
             
-            # Calculate when this step should execute
-            cumulative_delay_seconds += delay_seconds
-            execution_time = current_time + timedelta(seconds=cumulative_delay_seconds)
-
-            # Prepare task kwargs
-            task_kwargs = {
-                "target_profile_id": target_profile_id,
-                "target_url": target_url,
-                "outreach_profile_id": outreach_profile_id,
-                "user_id": user_id,
-                "step": step,
-                "variables": target_variables,
-                "campaign_history_id": campaign_history_id,
-                "campaign_template_id": campaign_template_id,
-                "campaign_runtime_id": str(campaign_runtime_id),  # Convert UUID to string for JSON
-                "delay_seconds": delay_seconds
-            }
-            
-            # Schedule the step execution task
-            task_result = execute_campaign_step.apply_async(
-                kwargs=task_kwargs,
-                eta=execution_time  # Execute at this specific time
-            )
-            
-            # Store scheduled task in database
+            # Ensure target profile exists in database and get target profile ID
             with SyncSessionLocal() as db:
-                # Create scheduled campaign task record in database
-                create_scheduled_campaign_task(
-                    db=db,
-                    target_profile_id=target_profile_id,
-                    step_number=step_number,
-                    celery_task_id=task_result.id,
-                    task_name="execute_campaign_step",
-                    scheduled_at=execution_time,
-                    campaign_history_id=campaign_history_id,
-                    details={
-                        "target_url": target_url,
-                        "step_action": step["action"],
-                        "delay_seconds": delay_seconds,
-                        "cumulative_delay": cumulative_delay_seconds,
-                        "kwargs": task_kwargs  # Store full kwargs for re-queuing
-                    }
-                )
-                # Create action record in database
-                create_action(
+                target_profile = get_target_profile_by_url(db, target_url)
+                if not target_profile:
+                    # Initialize target profile
+                    update_target_profile(db, profile_url=target_url, profile_data=None)
+                    target_profile = get_target_profile_by_url(db, target_url)
+                    target_profile_id = target_profile.id
+                else:
+                    target_profile_id = target_profile.id
+                
+                # Create campaign history record ONCE per target profile (campaign runtime ID is unique)
+                campaign_history = create_campaign_history(
                     db=db,
                     user_id=user_id,
+                    campaign_runtime_id=campaign_runtime_id,
                     outreach_profile_id=outreach_profile_id,
                     target_profile_id=target_profile_id,
-                    action_type="schedule_campaign",
-                    status="success",
-                    details={"celery_task_id": celery_task_id}
+                    campaign_template_id=campaign_template_id,
+                    number_of_steps=len(campaign_step_templates_list)
                 )
-
-            scheduled_tasks_summary.append({
-                "target_url": target_url,
-                "step_number": step_number,
-                "action": step["action"],
-                "scheduled_at": execution_time.isoformat(),
-                "celery_task_id": task_result.id
-            })
+                campaign_history_id = campaign_history.id
             
-            logger.info(
-                f"⌚ PARENT {self.request.id}: CHILD {task_result.id}: Scheduled step {step_number} ({step['action']}) for {target_url} "
-                f"at {execution_time.isoformat()} (in {cumulative_delay_seconds}s)"
-            )
-    
-    logger.info(f"✅ {celery_task_id}: Campaign orchestration completed. Scheduled {len(scheduled_tasks_summary)} tasks")
-    
-    return {
-        "status": "success",
-        "campaign_runtime_id": str(campaign_runtime_id),
-        "parent_task_id": celery_task_id,
-        "message": f"Scheduled {len(scheduled_tasks_summary)} campaign step tasks for {len(target_profiles)} targets",
-        "total_targets": len(target_profiles),
-        "total_steps_per_target": len(campaign_step_templates_list),
-        "scheduled_tasks": scheduled_tasks_summary
-    }
+            # Calculate execution times and schedule tasks
+            cumulative_delay_seconds = 0
+            current_time = datetime.now(timezone.utc)
+            
+            # Schedule tasks for each step
+            for step in sorted(campaign_step_templates_list, key=lambda s: s["step_number"]):
+                step_number = step["step_number"]
+                delay_seconds = step["delay_timestamp"]  # Already converted to seconds
+                
+                # Calculate when this step should execute
+                cumulative_delay_seconds += delay_seconds
+                execution_time = current_time + timedelta(seconds=cumulative_delay_seconds)
 
+                # Prepare task kwargs
+                task_kwargs = {
+                    "target_profile_id": target_profile_id,
+                    "target_url": target_url,
+                    "outreach_profile_id": outreach_profile_id,
+                    "user_id": user_id,
+                    "step": step,
+                    "variables": target_variables,
+                    "campaign_history_id": campaign_history_id,
+                    "campaign_template_id": campaign_template_id,
+                    "campaign_runtime_id": str(campaign_runtime_id),  # Convert UUID to string for JSON
+                    "delay_seconds": delay_seconds
+                }
+                
+                # Schedule the step execution task
+                task_result = execute_campaign_step.apply_async(
+                    kwargs=task_kwargs,
+                    eta=execution_time  # Execute at this specific time
+                )
+                
+                # Store scheduled task in database
+                with SyncSessionLocal() as db:
+                    # Create scheduled campaign task record in database
+                    create_scheduled_campaign_task(
+                        db=db,
+                        target_profile_id=target_profile_id,
+                        step_number=step_number,
+                        celery_task_id=task_result.id,
+                        task_name="execute_campaign_step",
+                        scheduled_at=execution_time,
+                        campaign_history_id=campaign_history_id,
+                        details={
+                            "target_url": target_url,
+                            "step_action": step["action"],
+                            "delay_seconds": delay_seconds,
+                            "cumulative_delay": cumulative_delay_seconds,
+                            "kwargs": task_kwargs  # Store full kwargs for re-queuing
+                        }
+                    )
+                    # Create action record in database
+                    create_action(
+                        db=db,
+                        user_id=user_id,
+                        outreach_profile_id=outreach_profile_id,
+                        target_profile_id=target_profile_id,
+                        action_type="schedule_campaign",
+                        status="success",
+                        details={"celery_task_id": celery_task_id}
+                    )
 
-@celery_app.task(name="app.tasks.campaign_scheduler.execute_campaign_step", bind=True)
+                scheduled_tasks_summary.append({
+                    "target_url": target_url,
+                    "step_number": step_number,
+                    "action": step["action"],
+                    "scheduled_at": execution_time.isoformat(),
+                    "celery_task_id": task_result.id
+                })
+                
+                logger.info(
+                    f"⌚ PARENT {self.request.id}: CHILD {task_result.id}: Scheduled step {step_number} ({step['action']}) for {target_url} "
+                    f"at {execution_time.isoformat()} (in {cumulative_delay_seconds}s)"
+                )
+        
+        logger.info(f"✅ {celery_task_id}: Campaign orchestration completed. Scheduled {len(scheduled_tasks_summary)} tasks")
+        
+        return {
+            "status": "success",
+            "campaign_runtime_id": str(campaign_runtime_id),
+            "parent_task_id": celery_task_id,
+            "message": f"Scheduled {len(scheduled_tasks_summary)} campaign step tasks for {len(target_profiles)} targets",
+            "total_targets": len(target_profiles),
+            "total_steps_per_target": len(campaign_step_templates_list),
+            "scheduled_tasks": scheduled_tasks_summary
+        }
+    except Exception as e:
+        logger.error(f"❌ {celery_task_id}: Campaign orchestration failed: {e}")
+        return {
+            "status": "failed",
+            "error": str(e)
+        }
+
+@celery_app.task(
+    name="app.tasks.campaign_scheduler.execute_campaign_step",
+    bind=True
+)
 def execute_campaign_step(
     self,
     target_profile_id: int,
@@ -217,11 +227,12 @@ def execute_campaign_step(
         f"for target {target_url}"
     )
     
-    # Update scheduled task status to "executing"
-    with SyncSessionLocal() as db:
-        update_scheduled_task_status(db, celery_task_id, "executing")
     
     try:
+        # Update scheduled task status to "executing"
+        with SyncSessionLocal() as db:
+            update_scheduled_task_status(db, celery_task_id, "executing")
+
         # Execute the action based on step type
         if action == "send_connection":
             result = _execute_connection_request(
@@ -359,43 +370,26 @@ def _execute_connection_request(
     additional_note = None
     if step.get("additional_note_template"):
         additional_note = render_message(step["additional_note_template"], variables)
+
     
-    # Create LinkedIn service
-    session_manager = LinkedInSessionManager()
-    linkedin_service = session_manager.get_service(outreach_profile_id)
-    
-    # Login to LinkedIn
-    if not linkedin_service.start():
-        logger.error(f"{celery_task_id}: Failed to login to LinkedIn")
-        session_manager.close_service(outreach_profile_id)
-        return {"status": "failed", "details": "login_failed"}
-    
-    # Fetch profile info
-    profile_data = linkedin_service.fetch_profile_info(target_url)
-    if not profile_data:
-        logger.error(f"{celery_task_id}: Couldn't fetch profile data for {target_url}")
-        session_manager.close_service(outreach_profile_id)
+    with profile_lock(outreach_profile_id=outreach_profile_id):
+        # Create LinkedIn service
+        service = LinkedInMicroserviceService(outreach_profile_id=outreach_profile_id)
+        ok = service.start()
         
-        # with SyncSessionLocal() as db:
-        #     create_action(
-        #         db=db, 
-        #         user_id=user_id, 
-        #         outreach_profile_id=outreach_profile_id, 
-        #         target_profile_id=target_profile_id,
-        #         action_type="fetch_profile", 
-        #         status="failed",
-        #         details={
-        #             "celery_task_id": celery_task_id,
-        #             "parent_task_id": parent_task_id,
-        #             "campaign_history_id": campaign_history_id,
-        #             "campaign_runtime_id": campaign_runtime_id,
-        #             "campaign_step_history_id": campaign_step_history_id,
-        #             "campaign_template_id": campaign_template_id,
-        #             "step_number": step_number
-        #         }
-        #     )
+        # Login to LinkedIn (if not already logged in)
+        if not ok:
+            logger.error(f"{celery_task_id}: Failed to login to Flask microservice")
+            service.close()
+            return {"status": "failed", "details": "login_failed"}
         
-        return {"status": "failed", "details": "fetch_profile_failed"}
+        # Fetch profile info
+        profile_data = service.fetch_profile_info(target_url)
+        if not profile_data:
+            logger.error(f"{celery_task_id}: Couldn't fetch profile data for {target_url}")
+            service.close()
+            
+            return {"status": "failed", "details": "fetch_profile_failed"}
     
     # Update target profile data
     with SyncSessionLocal() as db:
@@ -420,7 +414,8 @@ def _execute_connection_request(
     # Check if already connected
     if profile_data.get("connected"):
         logger.warning(f"{celery_task_id}: Already connected with {target_url}")
-        session_manager.close_service(outreach_profile_id)
+        with profile_lock(outreach_profile_id=outreach_profile_id):
+            service.close()
 
         with SyncSessionLocal() as db:
             _trigger_next_campaign_step(
@@ -434,79 +429,27 @@ def _execute_connection_request(
                 campaign_template_id,
                 campaign_runtime_id
             )
-        # with SyncSessionLocal() as db:
-        #     create_action(
-        #         db=db,
-        #         user_id=user_id,
-        #         outreach_profile_id=outreach_profile_id,
-        #         target_profile_id=target_profile_id,
-        #         action_type="connection_request",
-        #         status="already_connected",
-        #         details={
-        #             "celery_task_id": celery_task_id,
-        #             "parent_task_id": parent_task_id,
-        #             "campaign_history_id": campaign_history_id,
-        #             "campaign_runtime_id": campaign_runtime_id,
-        #             "campaign_step_history_id": campaign_step_history_id,
-        #             "campaign_template_id": campaign_template_id,
-        #             "step_number": step_number
-        #         }
-        #     )
-        #     # Create campaign step history record in database
-        #     campaign_step_history = create_campaign_step_history(
-        #         db=db,
-        #         campaign_history_id=campaign_history_id,
-        #         campaign_runtime_id=campaign_runtime_id,
-        #         step_number=step_number,
-        #         action=action,
-        #         status=result.get("status")
-        #     )
-        
+       
         return {"status": "ignored", "details": "already_connected"}
     
     # Check if connection pending
     if profile_data.get("connection_pending"):
         logger.warning(f"{celery_task_id}: Connection pending with {target_url}")
-        session_manager.close_service(outreach_profile_id)
+        with profile_lock(outreach_profile_id=outreach_profile_id):
+            service.close()
         return {"status": "ignored", "details": "connection_pending"}
 
     # Send connection request
     logger.info(f"🔗 {celery_task_id}: Sending connection request to {target_url}")
-    request_response = linkedin_service.send_connection_request(target_url, message=additional_note)
-    session_manager.close_service(outreach_profile_id)
+    with profile_lock(outreach_profile_id=outreach_profile_id):
+        request_response = service.send_connection_request(target_url, additional_note=additional_note)
+        service.close()
     
     if not request_response:
         logger.error(f"❌ {celery_task_id}: Failed to send connection request")
-        
-        # with SyncSessionLocal() as db:
-        #     create_action(
-        #         db, user_id, outreach_profile_id, target_profile_id,
-        #         "connection_request", "failed",
-        #         details={"celery_task_id": celery_task_id, "step_number": step_number}
-        #     )
-        
         return {"status": "failed", "details": "connection_request_failed"}
     
-    # # Success - log action
-    # with SyncSessionLocal() as db:
-    #     create_action(
-    #         db, user_id, outreach_profile_id, target_profile_id,
-    #         "connection_request", "success",
-    #         details={
-    #             "celery_task_id": celery_task_id,
-    #             "step_number": step_number,
-    #             "additional_note": additional_note if additional_note else None
-    #         }
-    #     )
-    
     logger.info(f"✅ {celery_task_id}: Connection request sent successfully")
-    
-    # Start connection watcher to monitor when target accepts
-
-    
-    # # Calculate max wait time from next step's delay
-    # # If next step exists, use its delay; otherwise default to 1 hour
-    # max_wait_seconds = 3600  # Default 1 hour
     
     # Schedule connection watcher (starts immediately, checks every 5 min)
     watcher_result = connection_watcher.apply_async(
@@ -553,32 +496,33 @@ def _execute_send_message(
         return {"status": "failed", "details": "no_message_template"}
     
     message = render_message(step["message_template"], variables)
+
+    with profile_lock(outreach_profile_id=outreach_profile_id):
+        # Create LinkedIn service
+        service = LinkedInMicroserviceService(outreach_profile_id=outreach_profile_id)
+        ok = service.start()
+        
+        # Login to LinkedIn (if not already logged in)
+        if not ok:
+            logger.error(f"{celery_task_id}: Failed to login to Flask microservice")
+            service.close()
+            return {"status": "failed", "details": "login_failed"}
+        
+        # Send message
+        logger.info(f"✉️ {celery_task_id}: Sending message to {target_url}")
+        message_sent = service.send_message(target_url, message)
+        
+        if not message_sent:
+            service.close()
+            logger.error(f"❌ {celery_task_id}: Failed to send message")
+            return {"status": "failed", "details": "send_message_failed"}
     
-    # Create LinkedIn service
-    session_manager = LinkedInSessionManager()
-    linkedin_service = session_manager.get_service(outreach_profile_id)
-    
-    # Login to LinkedIn
-    if not linkedin_service.start():
-        logger.error(f"{celery_task_id}: Failed to login to LinkedIn")
-        session_manager.close_service(outreach_profile_id)
-        return {"status": "failed", "details": "login_failed"}
-    
-    # Send message
-    logger.info(f"✉️ {celery_task_id}: Sending message to {target_url}")
-    message_sent = linkedin_service.send_message(target_url, message)
-    
-    if not message_sent:
-        session_manager.close_service(outreach_profile_id)
-        logger.error(f"❌ {celery_task_id}: Failed to send message")
-        return {"status": "failed", "details": "send_message_failed"}
-    
-    logger.info(f"✅ {celery_task_id}: Message sent successfully")
-    
-    # Fetch all messages from chat to establish baseline for incoming message watcher
-    logger.info(f"📥 {celery_task_id}: Fetching all messages to establish baseline for {target_url}")
-    all_messages = linkedin_service.get_all_messages_from_chat(target_url)
-    session_manager.close_service(outreach_profile_id)
+        logger.info(f"✅ {celery_task_id}: Message sent successfully")
+        
+        # Fetch all messages from chat to establish baseline for incoming message watcher
+        logger.info(f"📥 {celery_task_id}: Fetching all messages to establish baseline for {target_url}")
+        all_messages = service.get_all_messages_from_chat(target_url)
+        service.close()
     
     if all_messages and all_messages is not False:
         # Store messages in ChatHistory

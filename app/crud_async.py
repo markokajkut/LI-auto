@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from typing import List, Optional, Dict
 from datetime import datetime, timezone
 from app import models
-from app.utils import extract_template_variables, normalize_timedelta_to_standard_format
+from app.utils.helpers import extract_template_variables, normalize_timedelta_to_standard_format
 from app.errors import ProfileNotFoundError
 from app.settings import FERNET, PWD_CONTEXT, logger
 

@@ -1,8 +1,3 @@
-import os
-
-# MUST be set before importing Playwright
-os.environ["PLAYWRIGHT_PYTHON_SYNC_IN_ASYNC"] = "1"
-
 import time
 import json
 import random
@@ -11,13 +6,6 @@ from fake_useragent import UserAgent
 from typing import Any, Optional
 from datetime import datetime, timedelta    
 from logger import logger
-
-# from app.settings import FERNET, logger, COOKIES_EXPIRATION_TIME
-# from app.redis import get_redis_sync
-# from app.services.proxy import Proxy  # if used
-# from app.database import SyncSessionLocal
-# from app.crud_sync import get_linkedin_session, save_linkedin_session
-# import asyncio
 
 
 class LinkedInService:
@@ -93,11 +81,11 @@ class LinkedInService:
         """
 
         logger.info("Starting session without proxy...")
-        #  self.browser = self.playwright.chromium.launch(headless=False, slow_mo=100)  # FOR LOCAL DEVELOPMENT
-        self.browser = self.playwright.chromium.launch(
-            headless=True, 
-            args=["--no-sandbox", "--disable-setuid-sandbox"]
-        )
+        self.browser = self.playwright.chromium.launch(headless=False, slow_mo=100)  # FOR LOCAL DEVELOPMENT
+        # self.browser = self.playwright.chromium.launch(
+        #     headless=True, 
+        #     args=["--no-sandbox", "--disable-setuid-sandbox"]
+        # )
         self.browser_context = self.browser.new_context(**browser_context_options)
         
         # restore cookies if available (after browser_context is created)
@@ -239,11 +227,11 @@ class LinkedInService:
             return False
             # logged_in = False
 
-    def get_session_data(self) -> tuple[list, str]:
+    def get_session_data(self) -> dict[str, Any]:
         """
         Return cookies and user agent for persistence.
         """
-        return self.browser_context.cookies(), self.page.evaluate("navigator.userAgent")
+        return {"cookies": self.browser_context.cookies(), "user_agent": self.page.evaluate("navigator.userAgent")}
 
     def goto_profile(self, profile_url: str) -> Page | bool:
         """

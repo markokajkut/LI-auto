@@ -48,3 +48,4 @@ CELERY_WORKER_CHECK_INTERVAL = 300  # 5 minutes in seconds
 N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL")  # Optional: for autonomous chat continuation
 
 LINKEDIN_SERVICE_URL = os.getenv("LINKEDIN_SERVICE_URL", "http://localhost:5001")
+SESSION_LOCK_TIMEOUT_SECONDS = int(os.getenv("SESSION_LOCK_TIMEOUT_SECONDS", "60"))

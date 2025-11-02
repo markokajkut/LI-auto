@@ -1,42 +1,42 @@
 services:
-  linkedin-service:
-    build:
-      context: ./linkedin-service
-      dockerfile: Dockerfile.dev
-    container_name: linkedin-service
-    environment:
-      - LINKEDIN_SERVICE_PORT=${LINKEDIN_SERVICE_PORT}
-      - MAIN_BACKEND_URL=http://localhost:8000
-    ports:
-      - "5001:5001"
-    volumes:
-      - ./linkedin-service:/app
-    restart: always
-    networks:
-      - backend
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+  # linkedin-service:
+  #   build:
+  #     context: ./linkedin-service
+  #     dockerfile: Dockerfile.dev
+  #   container_name: linkedin-service
+  #   environment:
+  #     - LINKEDIN_SERVICE_PORT=${LINKEDIN_SERVICE_PORT}
+  #     - MAIN_BACKEND_URL=http://localhost:8000
+  #   ports:
+  #     - "5001:5001"
+  #   volumes:
+  #     - ./linkedin-service:/app
+  #   restart: always
+  #   networks:
+  #     - backend
+  #   healthcheck:
+  #     test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 3
 
-  web:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
-    container_name: web
-    volumes:
-      - .:/app
-    restart: always
-    env_file:
-      - .env
-    depends_on:
-      - postgres
-      - redis
-    networks:
-      - backend
-    ports:
-      - "8000:8000"
+  # web:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile.dev
+  #   container_name: web
+  #   volumes:
+  #     - .:/app
+  #   restart: always
+  #   env_file:
+  #     - .env
+  #   depends_on:
+  #     - postgres
+  #     - redis
+  #   networks:
+  #     - backend
+  #   ports:
+  #     - "8000:8000"
 
   postgres:
     image: postgres:16
@@ -75,56 +75,56 @@ services:
     networks:
       - backend
 
-  celery:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
-    container_name: celery
-    command: celery -A app.celery_app worker --loglevel=INFO
-    depends_on:
-      - redis
-      - postgres
-    env_file:
-      - .env
-    networks:
-      - backend
+  # celery:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile.dev
+  #   container_name: celery
+  #   command: celery -A app.celery_app worker --loglevel=INFO
+  #   depends_on:
+  #     - redis
+  #     - postgres
+  #   env_file:
+  #     - .env
+  #   networks:
+  #     - backend
 
-  celery-beat:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
-    container_name: celery-beat
-    command: celery -A app.celery_app beat --loglevel=INFO
-    depends_on:
-      - redis
-      - postgres
-      - celery
-    env_file:
-      - .env
-    volumes:
-      - celery-beat-data:/tmp
-    networks:
-      - backend
+  # celery-beat:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile.dev
+  #   container_name: celery-beat
+  #   command: celery -A app.celery_app beat --loglevel=INFO
+  #   depends_on:
+  #     - redis
+  #     - postgres
+  #     - celery
+  #   env_file:
+  #     - .env
+  #   volumes:
+  #     - celery-beat-data:/tmp
+  #   networks:
+  #     - backend
 
-  flower:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
-    container_name: flower
-    command: celery -A app.celery_app flower --port=5555
-    ports:
-      - "5555:5555"
-    depends_on:
-      - celery
-      - redis
-    env_file:
-      - .env
-    networks:
-      - backend
+  # flower:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile.dev
+  #   container_name: flower
+  #   command: celery -A app.celery_app flower --port=5555
+  #   ports:
+  #     - "5555:5555"
+  #   depends_on:
+  #     - celery
+  #     - redis
+  #   env_file:
+  #     - .env
+  #   networks:
+  #     - backend
 
 volumes:
   postgres-data:
-  celery-beat-data:
+  # celery-beat-data:
   redis-data:
 
 networks:
