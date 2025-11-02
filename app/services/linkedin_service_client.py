@@ -34,34 +34,22 @@ class LinkedInMicroserviceClient:
             if attempt >= max_attempts:
                 return resp
             time.sleep(sleep_s)
+    
+    def _normal_request(self, method: str, url: str, **kwargs) -> requests.Response:
+        resp = self.session.request(method, url, **kwargs)
+        resp.raise_for_status()
+        return resp.json()
 
     # ------------ sessions ------------
 
     def create_session(
         self,
-        email: str,
-        password: str,
         outreach_profile_id: int,
-        target_profile_id: int,
-        task_id: str,
-        cookies: Optional[dict] = None,
-        user_agent: Optional[str] = None
     ) -> Dict[str, Any]:
         payload = {
-            "email": email, 
-            "password": password, 
             "outreach_profile_id": outreach_profile_id, 
-            "target_profile_id": target_profile_id, 
-            "task_id": task_id
         }
-        if cookies:    payload["cookies"]    = cookies
-        if user_agent: payload["user_agent"] = user_agent
         resp = self._request_with_retry("POST", f"{self.base_url}/session/create", data=json.dumps(payload))
-        resp.raise_for_status()
-        return resp.json()
-
-    def login_session(self, session_key: str) -> Dict[str, Any]:
-        resp = self._request_with_retry("POST", f"{self.base_url}/session/{session_key}/login")
         resp.raise_for_status()
         return resp.json()
 
@@ -72,37 +60,104 @@ class LinkedInMicroserviceClient:
 
     # ------------ actions ------------
 
-    def fetch_profile(self, session_key: str, profile_url: str) -> Dict[str, Any]:
-        resp = self._request_with_retry("GET", f"{self.base_url}/session/{session_key}/profile/{profile_url}")
+    def fetch_profile(
+        self,
+        session_key: str,
+        email: str,
+        password: str,
+        outreach_profile_id: int,
+        target_profile_url: str,
+        cookies: Optional[dict] = None,
+        user_agent: Optional[str] = None
+    ) -> Dict[str, Any]:
+        payload = {
+            "email": email,
+            "password": password,
+            "outreach_profile_id": outreach_profile_id,
+            "target_profile_url": target_profile_url,
+        }
+        if cookies:
+            payload["cookies"] = cookies
+        if user_agent:
+            payload["user_agent"] = user_agent
+        resp = self._request_with_retry("POST", f"{self.base_url}/session/{session_key}/profile/fetch", data=json.dumps(payload))
         resp.raise_for_status()
         return resp.json()
 
-    def send_connection_request(self, session_key: str, profile_url: str, note: Optional[str] = None) -> Dict[str, Any]:
-        payload = {"note": note or ""}
-        resp = self._request_with_retry("POST", f"{self.base_url}/session/{session_key}/connection/{profile_url}", data=json.dumps(payload))
+    def send_connection_request(
+        self,
+        session_key: str,
+        email: str,
+        password: str,
+        outreach_profile_id: int,
+        target_profile_url: str,
+        additional_note: Optional[str] = None,
+        cookies: Optional[dict] = None,
+        user_agent: Optional[str] = None
+    ) -> Dict[str, Any]:
+        payload = {
+            "email": email,
+            "password": password,
+            "outreach_profile_id": outreach_profile_id,
+            "target_profile_url": target_profile_url,
+        }
+        if additional_note:
+            payload["additional_note"] = additional_note
+        if cookies:
+            payload["cookies"] = cookies
+        if user_agent:
+            payload["user_agent"] = user_agent
+        resp = self._request_with_retry("POST", f"{self.base_url}/session/{session_key}/connection", data=json.dumps(payload))
         resp.raise_for_status()
         return resp.json()
 
-    def send_message(self, session_key: str, profile_url: str, message: str) -> Dict[str, Any]:
-        payload = {"message": message}
-        resp = self._request_with_retry("POST", f"{self.base_url}/session/{session_key}/message/{profile_url}", data=json.dumps(payload))
+    def send_message(
+        self,
+        session_key: str,
+        email: str,
+        password: str,
+        outreach_profile_id: int,
+        target_profile_url: str,
+        message: str,
+        cookies: Optional[dict] = None,
+        user_agent: Optional[str] = None
+    ) -> Dict[str, Any]:
+        payload = {
+            "email": email,
+            "password": password,
+            "outreach_profile_id": outreach_profile_id,
+            "target_profile_url": target_profile_url,
+            "message": message
+        }
+        if cookies:
+            payload["cookies"] = cookies
+        if user_agent:
+            payload["user_agent"] = user_agent
+        resp = self._request_with_retry("POST", f"{self.base_url}/session/{session_key}/messages/send", data=json.dumps(payload))
         resp.raise_for_status()
         return resp.json()
 
-    def get_messages(self, session_key: str, profile_url: str) -> Dict[str, Any]:
-        resp = self._request_with_retry("GET", f"{self.base_url}/session/{session_key}/messages/{profile_url}")
-        resp.raise_for_status()
-        return resp.json()
-
-    # ------------ helpers ------------
-
-    def get_user_agent(self, session_key: str) -> Dict[str, Any]:
-        resp = self._request_with_retry("GET", f"{self.base_url}/session/{session_key}/user-agent")
-        resp.raise_for_status()
-        return resp.json()
-
-    def get_cookies(self, session_key: str) -> Dict[str, Any]:
-        resp = self._request_with_retry("GET", f"{self.base_url}/session/{session_key}/cookies")
+    def get_messages(
+        self,
+        session_key: str,
+        email: str,
+        password: str,
+        outreach_profile_id: int,
+        target_profile_url: str,
+        cookies: Optional[dict] = None,
+        user_agent: Optional[str] = None
+    ) -> Dict[str, Any]:
+        payload = {
+            "email": email,
+            "password": password,
+            "outreach_profile_id": outreach_profile_id,
+            "target_profile_url": target_profile_url,
+        }
+        if cookies:
+            payload["cookies"] = cookies
+        if user_agent:
+            payload["user_agent"] = user_agent
+        resp = self._request_with_retry("POST", f"{self.base_url}/session/{session_key}/messages/get", data=json.dumps(payload))
         resp.raise_for_status()
         return resp.json()
 

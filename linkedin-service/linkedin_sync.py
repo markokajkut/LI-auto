@@ -227,11 +227,11 @@ class LinkedInService:
             return False
             # logged_in = False
 
-    def get_session_data(self) -> tuple[list, str]:
+    def get_session_data(self) -> dict[str, Any]:
         """
         Return cookies and user agent for persistence.
         """
-        return self.browser_context.cookies(), self.page.evaluate("navigator.userAgent")
+        return {"cookies": self.browser_context.cookies(), "user_agent": self.page.evaluate("navigator.userAgent")}
 
     def goto_profile(self, profile_url: str) -> Page | bool:
         """

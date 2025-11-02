@@ -5,19 +5,10 @@ This module wraps the existing LinkedInService to work with the Flask microservi
 It handles session management and provides a clean interface for the Flask API.
 """
 
-import os
-import json
-import logging
 from typing import Dict, Any, Optional, List
-from datetime import datetime, timezone
 
-# Import the existing LinkedIn service
-# import sys
-# sys.path.append('/home/ubuntu/Documents/linkedin-api')
-
+from logger import logger
 from linkedin_sync import LinkedInService as BaseLinkedInService
-
-logger = logging.getLogger(__name__)
 
 class LinkedInService:
     """
@@ -54,9 +45,9 @@ class LinkedInService:
         """Set the outreach profile ID."""
         self._outreach_profile_id = outreach_profile_id
     
-    def start(self) -> bool:
+    def login(self) -> bool:
         """
-        Start the LinkedIn session (login).
+        Login to the LinkedIn session.
         
         Returns:
             bool: True if login successful, False otherwise
@@ -86,11 +77,16 @@ class LinkedInService:
         """Close the LinkedIn session."""
         try:
             logger.info(f"Closing LinkedIn session for {self.email}")
-            self._service.close()
+            closed = self._service.close()
+            if not closed:
+                logger.error(f"Failed to close LinkedIn session for {self.email}")
+                return False
             logger.info(f"LinkedIn session closed for {self.email}")
+            return True
             
         except Exception as e:
-            logger.error(f"Error closing LinkedIn session for {self.email}: {e}")
+            logger.exception(f"Error closing LinkedIn session for {self.email}: {e}")
+            return False
     
     def fetch_profile_info(self, profile_url: str) -> Optional[Dict[str, Any]]:
         """
@@ -194,34 +190,16 @@ class LinkedInService:
             logger.error(f"Error retrieving messages from {profile_url}: {e}")
             return None
     
-    def get_cookies(self) -> Optional[Dict[str, Any]]:
+    def get_session_data(self) -> Optional[Dict[str, Any]]:
         """
-        Get cookies for the current session.
+        Get cookies and user agent for the current session.
         
         Returns:
-            Dict with cookies or None if not available
+            Dict with cookies and user agent or None if not available
         """
         try:
-            # if hasattr(self._service, 'get_cookies'):
-            cookies, _ = self._service.get_session_data()
-            return cookies
-            # else:
-            #     logger.warning("get_cookies method not available")
-            #     return None
-                
+            session_data = self._service.get_session_data()
+            return session_data
         except Exception as e:
-            logger.error(f"Error getting cookies: {e}")
+            logger.error(f"Error getting session data: {e}")
             return None
-    
-    def is_logged_in(self) -> bool:
-        """
-        Check if the session is logged in.
-        
-        Returns:
-            bool: True if logged in, False otherwise
-        """
-        try:
-            return hasattr(self._service, 'page') and self._service.page is not None
-        except Exception as e:
-            logger.error(f"Error checking login status: {e}")
-            return False

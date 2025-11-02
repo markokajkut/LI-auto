@@ -7,7 +7,7 @@ from app import schemas, crud_async, database
 from app.models import User, OutreachLinkedInProfile
 from app.dependencies import get_current_user, get_redis
 from app.tasks.tasks import fetch_profile_task, send_connection_request_task_old, send_message_task
-from app.services.session_manager_service import LinkedInSessionManager
+from app.services.service_manager import LinkedInMicroserviceService
 from app.errors import LinkedInServiceNotAvailable, LinkedInLoginFailed
 from app.settings import FERNET, logger
 
