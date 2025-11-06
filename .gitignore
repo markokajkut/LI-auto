@@ -9,3 +9,6 @@ __pycache__
 testing.ipynb
 .env
 linkedin-api-venv
+
+deploy_dev_ed25519
+deploy_dev_ed25519.pub
