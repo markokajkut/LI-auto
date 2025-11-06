@@ -1,0 +1,41 @@
+name: Deploy LinkedIn API to Dev
+run-name: Deploy to dev by @${{ github.actor }}
+
+on:
+  push:
+    branches:
+      - dev
+
+env:
+  SITE_PATH: /home/deployfluence/linkedin-api
+  DEV_SERVER_HOST: 134.122.80.128
+  DEV_SERVER_USERNAME: deployfluence
+
+jobs:
+  deploy-on-dev:
+    name: Deploy LinkedIn API to Dev Server
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: SSH and Deploy LinkedIn API to Dev Server
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ env.DEV_SERVER_HOST }}
+          username: ${{ env.DEV_SERVER_USERNAME }}
+          key: ${{ secrets.DEV_SSH_PRIVATE_KEY }}
+          script: |
+            echo "Navigating to project directory..."
+            cd ${{ env.SITE_PATH }}
+
+            echo "Checking out develop branch..."
+            git checkout dev
+
+            echo "Pulling latest changes..."
+            git pull origin dev
+
+            echo "Rebuilding and starting Docker containers..."
+            docker compose build
+            docker compose up -d
+
+            echo "Cleaning up Docker containers..."
+            docker system prune -a --volumes --force
